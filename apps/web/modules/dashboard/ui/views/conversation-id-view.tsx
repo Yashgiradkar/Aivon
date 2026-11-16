@@ -62,8 +62,9 @@ export const ConversationIdView = ({
     { initialNumItems: 10, }
   );
 
+  const isSubscribed = widgetSettings?.isSubscribed ?? false;
   const messageCount = messages.results?.length ?? 0;
-  const isLimitReached = messageCount >= maxMessages;
+  const isLimitReached = !isSubscribed && messageCount >= maxMessages;
 
   const {
     topElementRef,
@@ -161,11 +162,13 @@ export const ConversationIdView = ({
           >
             <MoreHorizontalIcon />
           </Button>
-          <div className="flex items-center gap-1.5 rounded-full bg-muted px-2.5 py-1 text-xs text-muted-foreground">
-            <MessageSquareIcon className="size-3 text-primary" />
-            <span>Messages: <strong className="font-semibold text-foreground">{messageCount}</strong> / {maxMessages}</span>
-            <span className="hidden sm:inline text-[10px] text-muted-foreground/80">(Token Saver)</span>
-          </div>
+          {!isSubscribed && (
+            <div className="flex items-center gap-1.5 rounded-full bg-muted px-2.5 py-1 text-xs text-muted-foreground">
+              <MessageSquareIcon className="size-3 text-primary" />
+              <span>Messages: <strong className="font-semibold text-foreground">{messageCount}</strong> / {maxMessages}</span>
+              <span className="hidden sm:inline text-[10px] text-muted-foreground/80">(Free Token Saver)</span>
+            </div>
+          )}
         </div>
         {!!conversation && (
           <ConversationStatusButton

@@ -148,6 +148,13 @@ export const getOne = query({
       .withIndex("by_organization_id", (q) => q.eq("organizationId", orgId))
       .unique();
 
-    return widgetSettings;
+    const subscription = await ctx.db
+      .query("subscriptions")
+      .withIndex("by_organization_id", (q) => q.eq("organizationId", orgId))
+      .unique();
+
+    const isSubscribed = subscription?.status === "active";
+
+    return widgetSettings ? { ...widgetSettings, isSubscribed } : null;
   },
 });

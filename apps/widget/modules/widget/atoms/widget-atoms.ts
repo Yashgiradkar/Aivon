@@ -19,6 +19,7 @@ export const conversationIdAtom = atom<Id<"conversations"> | null>(null);
 export const widgetSettingsAtom = atom<{
   greetMessage: string;
   maxMessagesPerConversation?: number;
+  isSubscribed?: boolean;
   defaultSuggestions: {
     suggestion1?: string;
     suggestion2?: string;

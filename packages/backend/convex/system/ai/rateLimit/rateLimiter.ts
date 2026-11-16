@@ -107,8 +107,9 @@ export class RateLimiterLogic {
       monthlyStart = now;
     }
 
-    // Check token quota
-    if (tokensUsed + estTokens > config.monthlyTokenQuota) {
+    // Check token quota: enforced strictly on free tier. Paid tiers (Pro / Enterprise) have unlimited tokens.
+    const isPaidTier = usage.tier === "pro" || usage.tier === "enterprise";
+    if (!isPaidTier && tokensUsed + estTokens > config.monthlyTokenQuota) {
       return {
         decision: {
           allowed: false,
@@ -174,7 +175,9 @@ export class RateLimiterLogic {
     return {
       decision: {
         allowed: true,
-        remainingTokensThisMonth: config.monthlyTokenQuota - (tokensUsed + estTokens),
+        remainingTokensThisMonth: isPaidTier
+          ? Number.POSITIVE_INFINITY
+          : Math.max(0, config.monthlyTokenQuota - (tokensUsed + estTokens)),
         requestsRemainingThisMinute: config.requestsPerMinute - (reqsThisMinute + 1),
       },
       updatedUsage: {

@@ -1,6 +1,6 @@
 import { v } from "convex/values";
 import { query } from "../_generated/server";
-import { isSafeOrganizationId } from "../lib/requestSecurity";
+import { isConfiguredDemoOrganization, isSafeOrganizationId } from "../lib/requestSecurity";
 
 export const getByOrganizationId = query({
   args: {
@@ -23,6 +23,17 @@ export const getByOrganizationId = query({
       return null;
     }
 
+    const subscription = await ctx.db
+      .query("subscriptions")
+      .withIndex("by_organization_id", (q) =>
+        q.eq("organizationId", organizationId),
+      )
+      .unique();
+
+    const isSubscribed =
+      subscription?.status === "active" ||
+      isConfiguredDemoOrganization(organizationId);
+
     return {
       greetMessage: widgetSettings.greetMessage,
       maxMessagesPerConversation: widgetSettings.maxMessagesPerConversation,
@@ -31,6 +42,7 @@ export const getByOrganizationId = query({
         assistantId: widgetSettings.vapiSettings.assistantId,
         phoneNumber: widgetSettings.vapiSettings.phoneNumber,
       },
+      isSubscribed,
     };
   },
 });

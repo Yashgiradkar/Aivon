@@ -119,8 +119,9 @@ export const WidgetChatScreen = () => {
     { initialNumItems: 10 },
   );
 
+  const isSubscribed = widgetSettings?.isSubscribed ?? false;
   const messageCount = messages.results?.length ?? 0;
-  const isLimitReached = messageCount >= maxMessages;
+  const isLimitReached = !isSubscribed && messageCount >= maxMessages;
 
   const { topElementRef, handleLoadMore, canLoadMore, isLoadingMore } = useInfiniteScroll({
     status: messages.status,
@@ -209,13 +210,15 @@ export const WidgetChatScreen = () => {
           />
         </>
       )}
-      <div className="flex items-center justify-between border-b bg-muted/40 px-3 py-1.5 text-[11px] text-muted-foreground">
-        <div className="flex items-center gap-1">
-          <MessageSquareIcon className="size-3 text-primary" />
-          <span>Messages: <strong className="font-semibold text-foreground">{messageCount}</strong> / {maxMessages}</span>
+      {!isSubscribed && (
+        <div className="flex items-center justify-between border-b bg-muted/40 px-3 py-1.5 text-[11px] text-muted-foreground">
+          <div className="flex items-center gap-1">
+            <MessageSquareIcon className="size-3 text-primary" />
+            <span>Messages: <strong className="font-semibold text-foreground">{messageCount}</strong> / {maxMessages}</span>
+          </div>
+          <span className="text-[10px] text-muted-foreground/75">Token Saver Mode (Free Tier)</span>
         </div>
-        <span className="text-[10px] text-muted-foreground/75">Token Saver Mode</span>
-      </div>
+      )}
       <AIConversation>
         <AIConversationContent>
           <InfiniteScrollTrigger

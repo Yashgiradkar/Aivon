@@ -85,29 +85,42 @@ export const create = action({
       });
     }
 
-    // Check message limit to protect token usage and save AI costs
-    const widgetSettings = await ctx.runQuery(
-      internal.system.widgetSettings.getByOrganizationId,
+    const subscription = await ctx.runQuery(
+      internal.system.subscriptions.getByOrganizationId,
       {
         organizationId: conversation.organizationId,
       },
     );
 
-    const maxMessages =
-      widgetSettings?.maxMessagesPerConversation &&
-      widgetSettings.maxMessagesPerConversation > 0
-        ? widgetSettings.maxMessagesPerConversation
-        : 20;
+    const isSubscribed =
+      subscription?.status === "active" ||
+      isConfiguredDemoOrganization(conversation.organizationId);
 
-    const existingMessages = await supportAgent.listMessages(ctx, {
-      threadId: args.threadId,
-      paginationOpts: { numItems: maxMessages + 1, cursor: null },
-    });
-    if (existingMessages.page.length >= maxMessages) {
-      throw new ConvexError({
-        code: "LIMIT_REACHED",
-        message: `Conversation limit reached (${maxMessages}/${maxMessages} messages). Please request a callback or contact a specialist.`,
+    // Message limit to protect token usage is enforced only on the free tier. Paid subscriptions have unlimited messages.
+    if (!isSubscribed) {
+      const widgetSettings = await ctx.runQuery(
+        internal.system.widgetSettings.getByOrganizationId,
+        {
+          organizationId: conversation.organizationId,
+        },
+      );
+
+      const maxMessages =
+        widgetSettings?.maxMessagesPerConversation &&
+        widgetSettings.maxMessagesPerConversation > 0
+          ? widgetSettings.maxMessagesPerConversation
+          : 20;
+
+      const existingMessages = await supportAgent.listMessages(ctx, {
+        threadId: args.threadId,
+        paginationOpts: { numItems: maxMessages + 1, cursor: null },
       });
+      if (existingMessages.page.length >= maxMessages) {
+        throw new ConvexError({
+          code: "LIMIT_REACHED",
+          message: `Conversation limit reached (${maxMessages}/${maxMessages} messages). Please upgrade your subscription or request a callback.`,
+        });
+      }
     }
 
     const sessionRateLimit = await ctx.runMutation(
@@ -170,17 +183,6 @@ export const create = action({
     await ctx.scheduler.runAfter(0, internal.system.contactSessions.refresh, {
       contactSessionId: args.contactSessionId,
     });
-
-    const subscription = await ctx.runQuery(
-      internal.system.subscriptions.getByOrganizationId,
-      {
-        organizationId: conversation.organizationId,
-      },
-    );
-
-    const isSubscribed =
-      subscription?.status === "active" ||
-      isConfiguredDemoOrganization(conversation.organizationId);
 
     const shouldTriggerAgent =
       conversation.status === "unresolved" && isSubscribed;

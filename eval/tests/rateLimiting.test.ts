@@ -97,11 +97,29 @@ export async function runRateLimitingTests(): Promise<void> {
   assert.equal(rpmReset.decision.allowed, true);
   assert.equal(rpmReset.updatedUsage.requestsThisMinute, 1); // Reset to 1
 
-  // Test 6: Monthly token quota exhaustion
+  // Test 6: Monthly token quota exhaustion (Free tier)
   const quotaReject = RateLimiterLogic.evaluateAdmission(
     {
+      tier: "free",
+      tokensUsedThisMonth: 99_800,
+      monthlyTokenQuota: 100_000,
+      monthlyPeriodStart: now,
+      requestsThisMinute: 10,
+      minuteWindowStart: now,
+      concurrentOperationsActive: 1,
+      maxConcurrentOperations: 2,
+    },
+    { estimatedTokens: 500 } // Exceeds 100k
+  );
+
+  assert.equal(quotaReject.decision.allowed, false);
+  assert.equal(quotaReject.decision.reason, "QUOTA_EXHAUSTED");
+
+  // Test 6b: Paid tiers (Pro / Enterprise) have unlimited token allowance and are not blocked by token quotas
+  const paidProAdmission = RateLimiterLogic.evaluateAdmission(
+    {
       tier: "pro",
-      tokensUsedThisMonth: 2_499_800,
+      tokensUsedThisMonth: 10_000_000, // Even with 10M tokens used
       monthlyTokenQuota: 2_500_000,
       monthlyPeriodStart: now,
       requestsThisMinute: 10,
@@ -109,11 +127,9 @@ export async function runRateLimitingTests(): Promise<void> {
       concurrentOperationsActive: 1,
       maxConcurrentOperations: 10,
     },
-    { estimatedTokens: 500 } // Exceeds 2.5M
+    { estimatedTokens: 500 }
   );
-
-  assert.equal(quotaReject.decision.allowed, false);
-  assert.equal(quotaReject.decision.reason, "QUOTA_EXHAUSTED");
+  assert.equal(paidProAdmission.decision.allowed, true);
 
   // Test 7: Monthly period rollover after 30 days
   const thirtyOneDaysAgo = now - 31 * 24 * 60 * 60 * 1000;
