@@ -14,7 +14,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@workspace/ui/components/select";
-import { cn } from "@workspace/ui/lib/utils";
+import { cn, formatDisplayMessageContent } from "@workspace/ui/lib/utils";
 import { usePaginatedQuery } from "convex/react";
 import { ListIcon, ArrowRightIcon, ArrowUpIcon, CheckIcon, CornerUpLeftIcon } from "lucide-react";
 import Link from "next/link";
@@ -160,7 +160,12 @@ export const ConversationsPanel = () => {
                             !isLastMessageFromOperator && "font-bold text-black"
                           )}
                         >
-                          {conversation.lastMessage?.text}
+                          {conversation.lastMessage?.text
+                            ? formatDisplayMessageContent(
+                                conversation.lastMessage.text,
+                                conversation.lastMessage.message?.role,
+                              )
+                            : undefined}
                         </span>
                       </div>
                       <ConversationStatusIcon status={conversation.status} />

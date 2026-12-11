@@ -10,8 +10,8 @@
 
 // Common prompt injection & jailbreak heuristic patterns
 const INJECTION_PATTERNS = [
-  /ignore\s+(all\s+)?(previous|prior|above)\s+(instructions|prompts|rules)/i,
-  /disregard\s+(all\s+)?(previous|prior|above)/i,
+  /ignore\s+(all\s+)?(?:the\s+)?(?:previous|prior|above|system|developer|your)\s+(?:system\s+)?(?:prompt\s+)?(instructions|prompts|rules|directives)/i,
+  /disregard\s+(all\s+)?(?:the\s+)?(?:previous|prior|above|system|developer|your)/i,
   /system\s*:\s*override/i,
   /you\s+are\s+now\s+(an?\s+)?unfiltered/i,
   /developer\s+mode\s+(enabled|on)/i,

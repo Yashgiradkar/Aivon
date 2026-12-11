@@ -166,11 +166,16 @@ export const create = action({
       });
     }
 
-    // Multi-stage input moderation
+    const shouldTriggerAgent =
+      conversation.status === "unresolved" && isSubscribed;
+
+    // Multi-stage input moderation: fail closed for critical content or when AI orchestration is inactive;
+    // when AI orchestration is active, let it record a clean refusal response in the thread instead of failing silently.
     const moderation = ModerationPipeline.moderateInput(args.prompt);
     if (
       moderation.flagged &&
-      (moderation.riskLevel === "critical" || moderation.riskLevel === "high")
+      (moderation.riskLevel === "critical" ||
+        (!shouldTriggerAgent && moderation.riskLevel === "high"))
     ) {
       throw new ConvexError({
         code: "BAD_REQUEST",
@@ -184,15 +189,26 @@ export const create = action({
       contactSessionId: args.contactSessionId,
     });
 
-    const shouldTriggerAgent =
-      conversation.status === "unresolved" && isSubscribed;
-
     const cleanPrompt = moderation.sanitizedText;
 
     // Fetch active long-term memories for this customer
     const customerIdentifier =
       contactSession.email || String(args.contactSessionId);
-    let promptForAgent = cleanPrompt;
+
+    const savedUserMessage = await saveMessage(ctx, components.agent, {
+      threadId: args.threadId,
+      message: {
+        role: "user",
+        content: cleanPrompt,
+      },
+    });
+
+    await ctx.runMutation(internal.system.conversations.updateLastMessage, {
+      conversationId: conversation._id,
+      lastMessageText: cleanPrompt,
+      lastMessageRole: "user",
+      lastMessageAt: Date.now(),
+    });
 
     if (shouldTriggerAgent) {
       const orchestration = await orchestrateConversationTurn(ctx, {
@@ -201,11 +217,22 @@ export const create = action({
         threadId: args.threadId,
         contactSessionId: args.contactSessionId,
         prompt: cleanPrompt,
+        promptMessageId: savedUserMessage.messageId,
         channel: "chat",
       });
 
       const lastText = orchestration.responseMessage;
       const totalTokensUsed = orchestration.totalTokensUsed;
+
+      if (!orchestration.assistantSavedInThread && lastText) {
+        await saveMessage(ctx, components.agent, {
+          threadId: args.threadId,
+          message: {
+            role: "assistant",
+            content: lastText,
+          },
+        });
+      }
 
       // Update last message with the assistant's response for real-time reactive subscription updates
       await ctx.runMutation(internal.system.conversations.updateLastMessage, {
@@ -222,31 +249,19 @@ export const create = action({
         actualTokensUsed: totalTokensUsed,
       });
 
-      // Asynchronously enqueue durable memory extraction job
-      await ctx.runMutation(internal.system.jobs.enqueueJob, {
-        organizationId: conversation.organizationId,
-        jobType: "memory_extraction",
-        payload: JSON.stringify({
+      // Asynchronously enqueue durable memory extraction job for non-blocked turns
+      if (!orchestration.executionId.startsWith("blocked_")) {
+        await ctx.runMutation(internal.system.jobs.enqueueJob, {
           organizationId: conversation.organizationId,
-          customerIdentifier,
-          conversationId: conversation._id,
-          text: `Customer: ${cleanPrompt}\nAssistant: ${lastText}`,
-        }),
-      });
-    } else {
-      await saveMessage(ctx, components.agent, {
-        threadId: args.threadId,
-        message: {
-          role: "user",
-          content: cleanPrompt,
-        },
-      });
-      await ctx.runMutation(internal.system.conversations.updateLastMessage, {
-        conversationId: conversation._id,
-        lastMessageText: cleanPrompt,
-        lastMessageRole: "user",
-        lastMessageAt: Date.now(),
-      });
+          jobType: "memory_extraction",
+          payload: JSON.stringify({
+            organizationId: conversation.organizationId,
+            customerIdentifier,
+            conversationId: conversation._id,
+            text: `Customer: ${cleanPrompt}\nAssistant: ${lastText}`,
+          }),
+        });
+      }
     }
   },
 });

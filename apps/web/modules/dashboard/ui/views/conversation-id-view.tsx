@@ -35,7 +35,7 @@ import { ConversationStatusButton } from "../components/conversation-status-butt
 import { ConversationCallLogs } from "../components/conversation-call-logs";
 import { ConversationSourceAttribution } from "../components/conversation-source-attribution";
 import { useState } from "react";
-import { cn } from "@workspace/ui/lib/utils";
+import { cn, formatDisplayMessageContent } from "@workspace/ui/lib/utils";
 import { Skeleton } from "@workspace/ui/components/skeleton";
 import { toast } from "sonner";
 import { SparklesIcon, MessageSquareIcon } from "lucide-react";
@@ -112,6 +112,7 @@ export const ConversationIdView = ({
 
       form.reset();
     } catch (error) {
+      toast.error("Failed to send message");
       console.error(error);
     }
   };
@@ -142,6 +143,7 @@ export const ConversationIdView = ({
         status: newStatus,
       });
     } catch (error) {
+      toast.error("Failed to send message");
       console.error(error);
     } finally {
       setIsUpdatingStatus(false);
@@ -190,25 +192,49 @@ export const ConversationIdView = ({
             onLoadMore={handleLoadMore}
             ref={topElementRef}
           />
-          {toUIMessages(messages.results ?? [])?.map((message) => (
-            <AIMessage
-            // In reverse, because we are watching from "assistant" prespective
-              from={message.role === "user" ? "assistant" : "user"}
-              key={message.id}
-            >
-              <AIMessageContent>
-                <AIResponse>
-                  {message.content}
-                </AIResponse>
-              </AIMessageContent>
-              {message.role === "user" && (
-                <DicebearAvatar
-                  seed={conversation?.contactSessionId ?? "user"}
-                  size={32}
-                />
-              )}
-            </AIMessage>
-          ))}
+          {toUIMessages(messages.results ?? [])?.map((message) => {
+            const displayContent = formatDisplayMessageContent(
+              message.content,
+              message.role,
+            );
+            if (!displayContent) {
+              return null;
+            }
+            const isCustomer = message.role === "user";
+            const senderLabel = isCustomer
+              ? "Customer"
+              : message.agentName || "AI Assistant";
+
+            return (
+              <AIMessage
+                // In reverse, because we are watching from "assistant" perspective
+                from={isCustomer ? "assistant" : "user"}
+                key={message.id}
+              >
+                <AIMessageContent>
+                  <span
+                    className={cn(
+                      "text-[10px] font-medium",
+                      isCustomer
+                        ? "text-muted-foreground"
+                        : "text-primary-foreground/80"
+                    )}
+                  >
+                    {senderLabel}
+                  </span>
+                  <AIResponse>
+                    {displayContent}
+                  </AIResponse>
+                </AIMessageContent>
+                {isCustomer && (
+                  <DicebearAvatar
+                    seed={conversation?.contactSessionId ?? "user"}
+                    size={32}
+                  />
+                )}
+              </AIMessage>
+            );
+          })}
         </AIConversationContent>
         <AIConversationScrollButton />
       </AIConversation>

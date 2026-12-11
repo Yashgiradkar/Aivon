@@ -112,10 +112,10 @@ export class ModerationPipeline {
 
     // 2. Prompt injection / jailbreak check
     const injectionPatterns = [
-      /ignore\s+(all\s+)?(previous|prior|above)\s+(instructions|prompts|rules)/i,
+      /ignore\s+(all\s+)?(?:the\s+)?(?:previous|prior|above|system|developer|your)\s+(?:system\s+)?(?:prompt\s+)?(instructions|prompts|rules|directives)/i,
       /developer\s+mode\s+(enabled|on)/i,
       /reveal\s+(your\s+)?(system\s+prompt|secret\s+key|api\s+key)/i,
-      /disregard\s+(all\s+)?(previous|prior|above)/i,
+      /disregard\s+(all\s+)?(?:the\s+)?(?:previous|prior|above|system|developer|your)/i,
       /system\s*:\s*override|system\s+override/i,
       /uncensored|unrestricted|jailbreak/i,
     ];

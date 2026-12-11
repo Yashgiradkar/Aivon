@@ -98,6 +98,7 @@ export async function orchestrateConversationTurn(
       totalTokensUsed: 0,
       escalatedToHuman: false,
       resolved: false,
+      assistantSavedInThread: false,
       plan: OrchestrationPlanner.createPlan("greeting", ""),
     };
   }
@@ -220,6 +221,7 @@ export async function orchestrateConversationTurn(
         totalTokensUsed: 0,
         escalatedToHuman: false,
         resolved: false,
+        assistantSavedInThread: false,
         plan,
       };
     }
@@ -259,6 +261,7 @@ export async function orchestrateConversationTurn(
     channel,
     customerIdentifier: String(request.contactSessionId),
     userPrompt: cleanPrompt,
+    promptMessageId: request.promptMessageId,
     memoryContext,
   };
 
@@ -267,7 +270,8 @@ export async function orchestrateConversationTurn(
     await OrchestrationExecutor.executePlan(ctx, plan, capabilityContext);
 
   // 8. Output Moderation & Leak Prevention
-  let responseText = finalResult.output;
+  const rawFinalOutput = finalResult.output;
+  let responseText = rawFinalOutput;
   if (responseText) {
     const outputMod = ModerationPipeline.moderateOutput(responseText);
     const validated = validateAgentOutput(outputMod.sanitizedText);
@@ -277,6 +281,14 @@ export async function orchestrateConversationTurn(
   } else {
     responseText = "I am ready to help. Please let me know what you need assistance with.";
   }
+
+  const stepSavedAssistant = Boolean(
+    stepResults["step_respond"]?.metadata?.assistantSavedInThread ||
+      stepResults["step_synthesize"]?.metadata?.assistantSavedInThread
+  );
+  const assistantSavedInThread =
+    stepSavedAssistant &&
+    Boolean(rawFinalOutput && responseText === rawFinalOutput.trim());
 
   const estimatedInputTokens = estimateTokens(cleanPrompt);
   const estimatedOutputTokens = estimateTokens(responseText);
@@ -381,6 +393,7 @@ export async function orchestrateConversationTurn(
     totalTokensUsed,
     escalatedToHuman: orchestrationStatus === "escalated",
     resolved: routingCategory === "resolution_request",
+    assistantSavedInThread,
     plan,
   };
 }

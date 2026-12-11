@@ -63,6 +63,7 @@ export interface CapabilityContext {
   customerIdentifier: string;
   customerName?: string;
   userPrompt: string;
+  promptMessageId?: string;
   memoryContext?: string;
   priorTaskOutputs?: Record<string, NormalizedCapabilityResult>;
 }
@@ -115,6 +116,7 @@ export interface OrchestrationRequest {
   threadId: string;
   contactSessionId: Id<"contactSessions">;
   prompt: string;
+  promptMessageId?: string;
   channel?: OrchestrationChannel;
   idempotencyKey?: string;
   maxBudgetMs?: number;
@@ -130,5 +132,6 @@ export interface OrchestrationResponse {
   totalTokensUsed: number;
   escalatedToHuman: boolean;
   resolved: boolean;
+  assistantSavedInThread?: boolean;
   plan: ExecutionPlan;
 }

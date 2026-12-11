@@ -88,12 +88,12 @@ export class OrchestrationExecutor {
         break;
       }
 
-      // Merge outputs of prior steps into task input if applicable
+      // Merge outputs of prior steps into task input without mutating the customer's prompt text
       const inputArgs = { ...(task.inputArgs || task.inputPayload || {}) };
       if (capabilityId === "support_agent" && stepResults["step_retrieve"]) {
         const retrievalOutput = stepResults["step_retrieve"].output;
         if (retrievalOutput) {
-          inputArgs.prompt = `${context.userPrompt}\n\n[Retrieved Evidence]:\n${retrievalOutput}`;
+          inputArgs.retrievedEvidence = retrievalOutput;
         }
       }
 

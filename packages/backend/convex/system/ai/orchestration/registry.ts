@@ -1,5 +1,6 @@
 import { internal } from "../../../_generated/api";
 import { supportAgent } from "../agents/supportAgent";
+import { SUPPORT_AGENT_PROMPT } from "../constants";
 import { executeUnifiedRetrieval } from "../rag/unifiedSearch";
 import {
   CapabilityDefinition,
@@ -150,35 +151,68 @@ export const SupportAgentCapability: CapabilityDefinition = {
   supportedChannels: ["chat", "voice", "operator"],
   execute: async (ctx, context, inputArgs): Promise<NormalizedCapabilityResult> => {
     const startTime = Date.now();
-    let promptText = (inputArgs?.prompt as string) || context.userPrompt;
+    const cleanPrompt = (inputArgs?.prompt as string) || context.userPrompt;
+    const retrievedEvidence = inputArgs?.retrievedEvidence as string | undefined;
 
+    const systemSections: string[] = [SUPPORT_AGENT_PROMPT];
     if (context.memoryContext) {
-      promptText = `${context.memoryContext}\n\nCustomer: ${promptText}`;
+      systemSections.push(
+        `## Customer Long-Term Memory (Internal Context — never quote raw tags or expose as user message)\n${context.memoryContext}`
+      );
     }
+    if (retrievedEvidence) {
+      systemSections.push(
+        `## Retrieved Knowledge Base Evidence (Internal Context — answer strictly using verified facts below)\n${retrievedEvidence}`
+      );
+    }
+    const systemPrompt = systemSections.join("\n\n");
+
+    const tools = {
+      escalateConversationTool: escalateConversation,
+      resolveConversationTool: resolveConversation,
+      searchTool: search,
+    };
 
     try {
-      const response = await supportAgent.generateText(
-        ctx,
-        { threadId: context.threadId },
-        {
-          prompt: promptText,
-          tools: {
-            escalateConversationTool: escalateConversation,
-            resolveConversationTool: resolveConversation,
-            searchTool: search,
-          },
-        }
-      );
+      const response = context.promptMessageId
+        ? await supportAgent.generateText(
+            ctx,
+            { threadId: context.threadId },
+            {
+              promptMessageId: context.promptMessageId,
+              system: systemPrompt,
+              maxSteps: 5,
+              tools,
+            },
+            {
+              storageOptions: { saveMessages: "none" },
+            }
+          )
+        : await supportAgent.generateText(
+            ctx,
+            { threadId: context.threadId },
+            {
+              prompt: cleanPrompt,
+              system: systemPrompt,
+              maxSteps: 5,
+              tools,
+            }
+          );
 
       return {
         status: "success",
         output: response.text || "",
         latencyMs: Date.now() - startTime,
+        metadata: {
+          assistantSavedInThread:
+            !context.promptMessageId &&
+            Boolean(response.text && response.text.trim().length > 0),
+        },
       };
     } catch (err: any) {
       if (ctx && typeof ctx.runAction === "function") {
         try {
-          const mockRes = await ctx.runAction("mock_support", { prompt: promptText });
+          const mockRes = await ctx.runAction("mock_support", { prompt: cleanPrompt });
           if (mockRes) {
             return {
               status: "success",

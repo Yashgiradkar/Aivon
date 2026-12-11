@@ -264,9 +264,13 @@ export async function runOrchestrationTests(): Promise<void> {
     createdTimestamp: Date.now(),
   };
 
-  // Mock ctx that returns evidence on retrieval
+  // Mock ctx that returns evidence on retrieval and verifies prompt isolation on support_agent
+  let capturedSupportPrompt = "";
   const mockRAGCtx = {
     runAction: async (action: any, args: any) => {
+      if (action === "mock_support") {
+        capturedSupportPrompt = String(args?.prompt ?? "");
+      }
       return "Based on our refund policy, returns are accepted within 30 days.";
     },
     runMutation: async (_mutation: any, args: any) => args,
@@ -276,7 +280,30 @@ export async function runOrchestrationTests(): Promise<void> {
   const chainResult = await OrchestrationExecutor.executePlan(mockRAGCtx, testChainPlan, mockCapabilityContext);
   assert.equal(Object.keys(chainResult.stepResults).length, 2);
   assert.equal(chainResult.finalResult.status, "success");
-  console.log("   ✓ Execution engine successfully resolves task dependencies and chains outputs");
+  assert.equal(capturedSupportPrompt, mockCapabilityContext.userPrompt);
+  assert.ok(!capturedSupportPrompt.includes("[Retrieved Evidence]"));
+  assert.ok(!capturedSupportPrompt.includes("<customer_long_term_memory>"));
+
+  // Also test standard planner task IDs (step_retrieve -> step_synthesize) keep userPrompt clean
+  capturedSupportPrompt = "";
+  const standardPlan = OrchestrationPlanner.createPlan("knowledge_query", "What is your refund policy?");
+  const standardExecResult = await OrchestrationExecutor.executePlan(
+    mockRAGCtx,
+    {
+      ...standardPlan,
+      tasks: standardPlan.tasks.filter((t) => t.capabilityId !== "quality_evaluation"),
+    },
+    {
+      ...mockCapabilityContext,
+      userPrompt: "What is your refund policy?",
+      memoryContext: "<customer_long_term_memory>\n1. [ENTITY] Billing\n</customer_long_term_memory>",
+    }
+  );
+  assert.equal(standardExecResult.finalResult.status, "success");
+  assert.equal(capturedSupportPrompt, "What is your refund policy?");
+  assert.ok(!capturedSupportPrompt.includes("[Retrieved Evidence]"));
+  assert.ok(!capturedSupportPrompt.includes("<customer_long_term_memory>"));
+  console.log("   ✓ Execution engine resolves dependencies without leaking evidence/memory into user prompt");
 
   // =========================================================================
   // Test 6: Observability Telemetry Logging Integrity

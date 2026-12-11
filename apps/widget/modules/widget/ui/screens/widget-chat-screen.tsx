@@ -10,7 +10,7 @@ import { Button } from "@workspace/ui/components/button";
 import { useAtomValue, useSetAtom } from "jotai";
 import { ArrowLeftIcon, MenuIcon, MicIcon } from "lucide-react";
 import { DicebearAvatar } from "@workspace/ui/components/dicebear-avatar";
-import { cn } from "@workspace/ui/lib/utils";
+import { cn, formatDisplayMessageContent } from "@workspace/ui/lib/utils";
 import { useInfiniteScroll } from "@workspace/ui/hooks/use-infinite-scroll";
 import { InfiniteScrollTrigger } from "@workspace/ui/components/infinite-scroll-trigger";
 import { contactSessionIdAtomFamily, contactSessionTokenAtomFamily, conversationIdAtom, hasVapiSecretsAtom, organizationIdAtom, screenAtom, widgetSettingsAtom } from "../../atoms/widget-atoms";
@@ -48,6 +48,8 @@ export const WidgetChatScreen = () => {
   const setConversationId = useSetAtom(conversationIdAtom);
 
   const [callbackOpen, setCallbackOpen] = useState(false);
+  const [isSending, setIsSending] = useState(false);
+  const [sendError, setSendError] = useState<string | null>(null);
 
   const widgetSettings = useAtomValue(widgetSettingsAtom);
   const conversationId = useAtomValue(conversationIdAtom);
@@ -138,7 +140,7 @@ export const WidgetChatScreen = () => {
 
   const createMessage = useAction(api.public.messages.create);
   const onSubmit = async (values: z.infer<typeof formSchema>) => {
-    if (!conversation || !contactSessionId) {
+    if (!conversation || !contactSessionId || isSending) {
       return;
     }
 
@@ -146,6 +148,8 @@ export const WidgetChatScreen = () => {
       return;
     }
 
+    setSendError(null);
+    setIsSending(true);
     form.reset();
 
     try {
@@ -157,6 +161,14 @@ export const WidgetChatScreen = () => {
       });
     } catch (err: any) {
       console.error("Failed to send message:", err);
+      const errorMessage =
+        err?.data?.message ||
+        err?.message ||
+        "Unable to send message right now. Please try again.";
+      setSendError(errorMessage);
+      form.setValue("message", values.message, { shouldValidate: true });
+    } finally {
+      setIsSending(false);
     }
   };
 
@@ -228,13 +240,35 @@ export const WidgetChatScreen = () => {
             ref={topElementRef}
           />
           {toUIMessages(messages.results ?? [])?.map((message) => {
+            const displayContent = formatDisplayMessageContent(
+              message.content,
+              message.role,
+            );
+            if (!displayContent) {
+              return null;
+            }
+            const senderLabel =
+              message.role === "user"
+                ? "You"
+                : message.agentName || "AI Assistant";
+
             return (
               <AIMessage
                 from={message.role === "user" ? "user" : "assistant"}
                 key={message.id}
               >
                 <AIMessageContent>
-                  <AIResponse>{message.content}</AIResponse>
+                  <span
+                    className={cn(
+                      "text-[10px] font-medium",
+                      message.role === "user"
+                        ? "text-primary-foreground/80"
+                        : "text-muted-foreground"
+                    )}
+                  >
+                    {senderLabel}
+                  </span>
+                  <AIResponse>{displayContent}</AIResponse>
                 </AIMessageContent>
                 {message.role === "assistant" && (
                   <DicebearAvatar
@@ -246,7 +280,25 @@ export const WidgetChatScreen = () => {
               </AIMessage>
             )
           })}
+          {isSending && (
+            <AIMessage from="assistant">
+              <AIMessageContent>
+                <span className="text-[10px] font-medium text-muted-foreground">
+                  AI Assistant
+                </span>
+                <span className="text-xs text-muted-foreground animate-pulse">
+                  Typing...
+                </span>
+              </AIMessageContent>
+              <DicebearAvatar
+                imageUrl="/logo.svg"
+                seed="assistant"
+                size={32}
+              />
+            </AIMessage>
+          )}
         </AIConversationContent>
+        <AIConversationScrollButton />
       </AIConversation>
       {toUIMessages(messages.results ?? [])?.length === 1 && (
         <AISuggestions className="flex w-full flex-col items-end p-2">
@@ -271,6 +323,12 @@ export const WidgetChatScreen = () => {
             )
           })}
         </AISuggestions>
+      )}
+      {sendError && (
+        <div className="mx-3 my-1.5 flex items-start gap-2 rounded-xl border border-destructive/30 bg-destructive/10 p-2.5 text-xs text-destructive">
+          <AlertCircleIcon className="mt-0.5 size-4 shrink-0" />
+          <p>{sendError}</p>
+        </div>
       )}
       {isLimitReached && (
         <div className="mx-3 my-1.5 flex items-start gap-2 rounded-xl border border-amber-500/20 bg-amber-500/10 p-2.5 text-xs text-amber-600 dark:text-amber-400">
@@ -331,8 +389,8 @@ export const WidgetChatScreen = () => {
                 </Button>
               </AIInputTools>
               <AIInputSubmit
-                disabled={conversation?.status === "resolved" || isLimitReached || !form.formState.isValid}
-                status="ready"
+                disabled={conversation?.status === "resolved" || isLimitReached || isSending || !form.formState.isValid}
+                status={isSending ? "submitted" : "ready"}
                 type="submit"
               />
             </AIInputToolbar>
