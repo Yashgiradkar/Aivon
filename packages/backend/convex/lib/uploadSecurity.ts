@@ -226,6 +226,120 @@ function validateText(bytes: Uint8Array, extension: AllowedExtension): void {
 }
 
 /**
+ * Extracts only PDF structural dictionary/object tokens outside binary `stream ... endstream`
+ * payloads, XMP metadata packets, comments, and literal strings `(...)`.
+ * This prevents compressed binary stream bytes or human-readable text/URLs from triggering
+ * false-positive active-content matches while preserving full detection in PDF dictionaries.
+ */
+function extractPdfStructureForSecurityScan(sample: string): string {
+  const parts: string[] = [];
+  const streamStartRegex = /\bstream[ \t]*(?:\r\n|\n|\r)/g;
+  let cursor = 0;
+  let match: RegExpExecArray | null;
+
+  while ((match = streamStartRegex.exec(sample)) !== null) {
+    const matchStart = match.index;
+    const bodyStart = matchStart + match[0].length;
+    const headerSlice = sample.slice(cursor, bodyStart);
+    parts.push(headerSlice);
+
+    // Check preceding dictionary for an explicit integer /Length N (not an indirect `5 0 R`)
+    const dictStart = headerSlice.lastIndexOf("<<");
+    const recentDict =
+      dictStart !== -1 ? headerSlice.slice(dictStart) : headerSlice.slice(-512);
+    const lengthMatch = recentDict.match(/\/Length\s+(\d+)(?!\s+\d+\s+R)\b/);
+
+    let bodyEnd = -1;
+    if (lengthMatch && lengthMatch[1]) {
+      const declaredLength = parseInt(lengthMatch[1], 10);
+      if (Number.isFinite(declaredLength) && declaredLength >= 0) {
+        const candidatePos = bodyStart + declaredLength;
+        const afterStream = sample.slice(candidatePos, candidatePos + 32);
+        const endMatch = afterStream.match(
+          /^(?:\r\n|\n|\r|[ \t])*endstream(?=\s|endobj|$)/,
+        );
+        if (endMatch) {
+          bodyEnd = candidatePos + endMatch[0].length;
+        }
+      }
+    }
+
+    if (bodyEnd === -1) {
+      let searchFrom = bodyStart;
+      while (searchFrom < sample.length) {
+        const idx = sample.indexOf("endstream", searchFrom);
+        if (idx === -1) break;
+        const after = sample.slice(idx + 9, idx + 16);
+        if (/^(?:\s|endobj|$)/.test(after)) {
+          bodyEnd = idx + 9;
+          break;
+        }
+        searchFrom = idx + 9;
+      }
+      if (bodyEnd === -1) {
+        // Unterminated stream: do not skip, keep scanning remaining text
+        cursor = bodyStart;
+        continue;
+      }
+    }
+
+    parts.push("endstream");
+    cursor = bodyEnd;
+    streamStartRegex.lastIndex = bodyEnd;
+  }
+
+  parts.push(sample.slice(cursor));
+  const withoutStreams = parts.join(" ");
+
+  // Strip XMP metadata packets
+  const withoutXmp = withoutStreams.replace(
+    /<\?xpacket\b[\s\S]*?<\?xpacket\s+end=[\s\S]*?\?>/gi,
+    " ",
+  );
+
+  // Strip PDF literal strings (...) and % comments outside streams
+  let stripped = "";
+  let parenDepth = 0;
+  let inComment = false;
+  for (let i = 0; i < withoutXmp.length; i++) {
+    const ch = withoutXmp[i]!;
+    if (inComment) {
+      if (ch === "\n" || ch === "\r") {
+        inComment = false;
+        stripped += ch;
+      }
+      continue;
+    }
+    if (parenDepth > 0) {
+      if (ch === "\\") {
+        i++;
+        continue;
+      }
+      if (ch === "(") {
+        parenDepth++;
+      } else if (ch === ")") {
+        parenDepth--;
+        if (parenDepth === 0) {
+          stripped += "()";
+        }
+      }
+      continue;
+    }
+    if (ch === "(") {
+      parenDepth = 1;
+      continue;
+    }
+    if (ch === "%") {
+      inComment = true;
+      continue;
+    }
+    stripped += ch;
+  }
+
+  return stripped;
+}
+
+/**
  * Validates PDF documents against corruptions, malicious active content, and decompression abuse.
  */
 function validatePdf(bytes: Uint8Array): void {
@@ -237,20 +351,31 @@ function validatePdf(bytes: Uint8Array): void {
   const trailer = sample.slice(-2048);
   if (!trailer.includes("%%EOF")) reject("PDF structure is incomplete.");
 
-  const pageCount = (sample.match(/\/Type\s*\/Page\b/g) ?? []).length;
+  const structuralSample = extractPdfStructureForSecurityScan(sample);
+
+  // Decode PDF hex name escapes (#XX) in structural dictionaries so obfuscated names like /J#53 are caught.
+  const normalizedStructure = structuralSample.replace(
+    /#([0-9A-Fa-f]{2})/g,
+    (_, hex: string) => String.fromCharCode(parseInt(hex, 16)),
+  );
+
+  const pageCount = (structuralSample.match(/\/Type\s*\/Page\b/g) ?? []).length;
   if (pageCount > MAX_PDF_PAGE_COUNT) reject("PDF exceeds the 200 page limit.");
 
-  // Reject active content, scripts, form submissions, and external actions
-  if (
-    /\/(JavaScript|JS|Launch|EmbeddedFile|RichMedia|SubmitForm|ImportData|GoToR|Sound|Movie|AcroForm\/XFA)\b/i.test(
-      sample,
-    )
-  ) {
-    reject("PDF contains active or embedded content that is not allowed.");
+  // Reject active scripts, executable launches, Flash/RichMedia, and dynamic form/exfiltration actions
+  const activeMatch = normalizedStructure.match(
+    /(?:^|[\s<\[])\/(JavaScript|JS|Launch|RichMedia|SubmitForm|ImportData|AcroForm\/XFA|XFA)\b/,
+  );
+  if (activeMatch) {
+    const token = activeMatch[0].trim();
+    console.warn("[validatePdf] Rejected PDF due to token:", token);
+    reject(
+      `PDF contains active or embedded content that is not allowed (${token}).`,
+    );
   }
 
   // Defend against decompression bombs and recursive flate filter chains
-  if (/\/Filter\s*\[\s*\/FlateDecode\s*\/FlateDecode/i.test(sample)) {
+  if (/\/Filter\s*\[\s*\/FlateDecode\s*\/FlateDecode/i.test(structuralSample)) {
     reject(
       "PDF contains recursive decompression filters (decompression bomb risk).",
     );

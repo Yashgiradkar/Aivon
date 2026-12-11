@@ -75,6 +75,9 @@ Set these in the Convex Dashboard → Project Settings → Environment Variables
 | `AWS_ACCESS_KEY_ID` | AWS credentials for Secrets Manager |
 | `AWS_SECRET_ACCESS_KEY` | AWS credentials for Secrets Manager |
 | `AWS_REGION` | AWS region (e.g., `us-east-1`) |
+| `MALWARE_SCANNER_URL` | HTTPS endpoint for fail-closed upload malware scanning (must return `{"clean": true}`) |
+| `MALWARE_SCANNER_TOKEN` | Bearer token sent to `MALWARE_SCANNER_URL` |
+| `TEST_MALWARE_SCANNER_MOCK` | **Dev/test only** (`clean` or `allow`) to bypass external scanner in local dev; never set in production |
 
 ### `apps/web` (Vercel environment variables)
 
@@ -206,9 +209,10 @@ The Sentry tunnel route `/monitoring` in `apps/web/next.config.mjs` proxies brow
 
 ### Files not indexing (RAG not working)
 1. Check subscription is active
-2. Verify `OPENAI_API_KEY` — text extraction uses OpenAI APIs
-3. Check file MIME type is supported (image/*, application/pdf, text/*)
-4. Check Convex dashboard for failed actions in `private.files.addFile`
+2. Verify `OPENAI_API_KEY` — text extraction and embeddings use OpenAI APIs
+3. Verify malware scanning env vars are set in the Convex deployment (`npx convex env list` in `packages/backend`): set `MALWARE_SCANNER_URL` + `MALWARE_SCANNER_TOKEN` for production, or `npx convex env set TEST_MALWARE_SCANNER_MOCK clean` for local development only (otherwise `scanUploadForMalware` fails closed with `"File scanning is not configured. Uploads are temporarily unavailable."`)
+4. Check file type is supported (`.pdf`, `.txt`, `.csv`, `.tsv`, `.json`, `.md`, `.markdown`, `.png`, `.jpg`, `.jpeg`, `.webp`)
+5. Check Convex dashboard for failed actions in `private.files.addFile`
 
 ### Widget not loading on customer site
 1. Verify embed script src points to correct URL

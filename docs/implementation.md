@@ -134,8 +134,10 @@ This uses `gpt-4o-mini` directly (not through the agent) and returns the enhance
 ### Pipeline
 
 ```
-File Upload → Convex Storage → extractTextContent() → rag.add() → Vectorized Index
+File Upload → validateKnowledgeBaseUpload() → scanUploadForMalware() → Convex Storage → extractTextContent() → IncrementalRAGPipeline → rag / ragLarge.add()
 ```
+
+Note: `scanUploadForMalware()` runs inside a Convex action and reads `MALWARE_SCANNER_URL` / `MALWARE_SCANNER_TOKEN` (or dev-only `TEST_MALWARE_SCANNER_MOCK`) from Convex deployment environment variables (`npx convex env set`). Large or dense-table/SLA documents route to `ragLarge` (3072-dim) under `${orgId}:large` while standard documents stay on `rag` (1536-dim) under `${orgId}`.
 
 ### Text Extraction (`convex/lib/extractTextContent.ts`)
 

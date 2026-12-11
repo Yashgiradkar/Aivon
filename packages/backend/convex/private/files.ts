@@ -7,7 +7,7 @@ import {
 } from "@convex-dev/rag";
 import { action, mutation, query, QueryCtx } from "../_generated/server";
 import { extractTextContent } from "../lib/extractTextContent";
-import rag from "../system/ai/rag";
+import rag, { getTieredNamespace, ragLarge } from "../system/ai/rag";
 import { Id } from "../_generated/dataModel";
 import { paginationOptsValidator } from "convex/server";
 import { internal } from "../_generated/api";
@@ -46,11 +46,14 @@ export const deleteFile = mutation({
       });
     }
 
-    const namespace = await rag.getNamespace(ctx, {
-      namespace: orgId,
-    });
+    const [standardNamespace, largeNamespace] = await Promise.all([
+      rag.getNamespace(ctx, { namespace: orgId }),
+      ragLarge.getNamespace(ctx, {
+        namespace: getTieredNamespace(orgId, "large"),
+      }),
+    ]);
 
-    if (!namespace) {
+    if (!standardNamespace && !largeNamespace) {
       throw new ConvexError({
         code: "UNAUTHORIZED",
         message: "Invalid namespace",
@@ -142,6 +145,22 @@ export const addFile = action({
       });
     }
 
+    if (args.category && args.category.trim().length > 80) {
+      throw new ConvexError({
+        code: "BAD_REQUEST",
+        message: "Category exceeds permitted length",
+      });
+    }
+
+    const { bytes, category } = args;
+    // Client MIME types and filenames are untrusted. Validate content and scan
+    // before admitting into rate-limited AI extraction or storing in Convex storage.
+    const { filename, mimeType } = validateKnowledgeBaseUpload(
+      args.filename,
+      bytes,
+    );
+    await scanUploadForMalware(bytes, filename, mimeType);
+
     const admission = await ctx.runMutation(
       internal.system.rateLimits.checkAndAdmit,
       {
@@ -157,136 +176,136 @@ export const addFile = action({
       });
     }
 
-    if (args.category && args.category.trim().length > 80) {
-      throw new ConvexError({
-        code: "BAD_REQUEST",
-        message: "Category exceeds permitted length",
-      });
-    }
-
-    const { bytes, category } = args;
-    // Client MIME types and filenames are untrusted. Validate content and scan
-    // before storage so rejected content can never reach extraction or RAG.
-    const { filename, mimeType } = validateKnowledgeBaseUpload(
-      args.filename,
-      bytes,
-    );
-    await scanUploadForMalware(bytes, filename, mimeType);
-    const blob = new Blob([bytes], { type: mimeType });
-
-    const storageId = await ctx.storage.store(blob);
-
-    let text: string;
-    let entryId: EntryId;
-    let created: boolean;
-    let replacedEntry: Entry<Record<string, Value>, Record<string, Value>> | null =
-      null;
-
+    let actualTokensUsed = 0;
     try {
-      text = await extractTextContent(ctx, {
-        storageId,
-        filename,
-        bytes,
-        mimeType,
-      });
+      const blob = new Blob([bytes], { type: mimeType });
 
-      // Incremental processing: Page-aware diffing, structure-aware chunking,
-      // and selective embedding generation. Unchanged chunks have pre-computed
-      // embeddings attached so @convex-dev/rag skips embedMany completely.
-      const incrementalResult = await IncrementalRAGPipeline.processDocument(
-        text,
-        {
-          organizationId: orgId,
-          documentKey: filename,
-          filename,
-          mimeType,
-        },
-      );
+      const storageId = await ctx.storage.store(blob);
 
-      const inputChunks = IncrementalRAGPipeline.toRAGInputChunks(
-        incrementalResult.chunks,
-      );
+      let text: string;
+      let entryId: EntryId;
+      let created: boolean;
+      let replacedEntry: Entry<Record<string, Value>, Record<string, Value>> | null =
+        null;
 
-      const result = await rag.add(ctx as any, {
-        // SUPER IMPORTANT: What search space to add this to. You cannot search across namespaces,
-        // If not added, it will be considered global (we do not want this)
-        namespace: orgId,
-        chunks: inputChunks,
-        key: filename,
-        title: filename,
-        metadata: {
-          storageId, // Important for file deletion
-          uploadedBy: orgId, // Important for deletion
-          filename,
-          category: category ?? null,
-        } as EntryMetadata,
-        contentHash: incrementalResult.documentHash,
-      });
-      entryId = result.entryId;
-      created = result.created;
-      replacedEntry = result.replacedEntry;
-    } catch (err) {
-      // If extraction or indexing fails, clean up the orphaned storage object
-      // so it doesn't leak in Convex file storage.
-      console.error(
-        "[addFile] Extraction/indexing failed; deleting orphaned storage object:",
-        err,
-      );
       try {
-        await ctx.storage.delete(storageId);
-      } catch (cleanupErr) {
-        console.error(
-          "[addFile] Failed to clean up orphaned storage:",
-          cleanupErr,
-        );
-      }
-      throw new ConvexError({
-        code: "BAD_REQUEST",
-        message: "Failed to process file. Please try again or contact support.",
-      });
-    }
+        text = await extractTextContent(ctx, {
+          storageId,
+          filename,
+          bytes,
+          mimeType,
+        });
 
-    if (!created) {
-      // Duplicate detected via contentHash — the new storage blob is redundant.
-      // Delete it and return the existing entry without a URL (storage was removed).
-      console.debug("entry already exists, skipping upload metadata");
-      await ctx.storage.delete(storageId);
+        // Incremental processing: Page-aware diffing, structure-aware chunking,
+        // and selective embedding generation. Unchanged chunks have pre-computed
+        // embeddings attached so @convex-dev/rag skips embedMany completely.
+        const incrementalResult = await IncrementalRAGPipeline.processDocument(
+          text,
+          {
+            organizationId: orgId,
+            documentKey: filename,
+            filename,
+            mimeType,
+          },
+        );
+        actualTokensUsed = Math.max(500, Math.ceil(text.length / 4));
+
+        const inputChunks = IncrementalRAGPipeline.toRAGInputChunks(
+          incrementalResult.chunks,
+        );
+
+        const targetNamespace =
+          incrementalResult.targetNamespace ??
+          getTieredNamespace(orgId, incrementalResult.tier ?? "small");
+        const targetRag =
+          incrementalResult.tier === "large" ? ragLarge : rag;
+        const result = await targetRag.add(ctx as any, {
+          // SUPER IMPORTANT: What search space to add this to. You cannot search across namespaces,
+          // If not added, it will be considered global (we do not want this)
+          namespace: targetNamespace,
+          chunks: inputChunks,
+          key: filename,
+          title: filename,
+          metadata: {
+            storageId, // Important for file deletion
+            uploadedBy: orgId, // Important for deletion
+            filename,
+            category: category ?? null,
+          } as EntryMetadata,
+          contentHash: incrementalResult.documentHash,
+        });
+        entryId = result.entryId;
+        created = result.created;
+        replacedEntry = result.replacedEntry;
+      } catch (err) {
+        // If extraction or indexing fails, clean up the orphaned storage object
+        // so it doesn't leak in Convex file storage.
+        console.error(
+          "[addFile] Extraction/indexing failed; deleting orphaned storage object:",
+          err,
+        );
+        try {
+          await ctx.storage.delete(storageId);
+        } catch (cleanupErr) {
+          console.error(
+            "[addFile] Failed to clean up orphaned storage:",
+            cleanupErr,
+          );
+        }
+        throw new ConvexError({
+          code: "BAD_REQUEST",
+          message: "Failed to process file. Please try again or contact support.",
+        });
+      }
+
+      if (!created) {
+        // Duplicate detected via contentHash — the new storage blob is redundant.
+        // Delete it and return the existing entry without a URL (storage was removed).
+        console.debug("entry already exists, skipping upload metadata");
+        await ctx.storage.delete(storageId);
+        return {
+          url: null,
+          entryId,
+        };
+      }
+
+      // If an existing version was replaced, clean up its prior storage blob
+      if (
+        replacedEntry?.metadata?.storageId &&
+        replacedEntry.metadata.storageId !== storageId
+      ) {
+        try {
+          await ctx.storage.delete(
+            replacedEntry.metadata.storageId as Id<"_storage">,
+          );
+        } catch (cleanupErr) {
+          console.warn(
+            "[addFile] Failed to clean up previous storage blob:",
+            cleanupErr,
+          );
+        }
+      }
+
+      // Invalidate BM25 index, in-memory retrieval cache, and semantic answer caches (L1 & L2)
+      // so the new document is immediately available and stale answers are purged.
+      TenantBM25Cache.invalidate(orgId);
+      MultiTenantRetrievalCache.invalidateOrg(orgId);
+      SemanticAnswerKVCache.invalidateOrg(orgId);
+      await ctx.runMutation(internal.system.cache.invalidateOrgCache, {
+        organizationId: orgId,
+      });
+
       return {
-        url: null,
+        url: await ctx.storage.getUrl(storageId),
         entryId,
       };
+    } finally {
+      await ctx.runMutation(internal.system.rateLimits.reconcileTokens, {
+        organizationId: orgId,
+        estimatedTokensReserved: 4000,
+        actualTokensUsed,
+      });
     }
-
-    // If an existing version was replaced, clean up its prior storage blob
-    if (
-      replacedEntry?.metadata?.storageId &&
-      replacedEntry.metadata.storageId !== storageId
-    ) {
-      try {
-        await ctx.storage.delete(
-          replacedEntry.metadata.storageId as Id<"_storage">,
-        );
-      } catch (cleanupErr) {
-        console.warn(
-          "[addFile] Failed to clean up previous storage blob:",
-          cleanupErr,
-        );
-      }
-    }
-
-    // Invalidate BM25 index, in-memory retrieval cache, and semantic answer caches (L1 & L2)
-    // so the new document is immediately available and stale answers are purged.
-    TenantBM25Cache.invalidate(orgId);
-    MultiTenantRetrievalCache.invalidateOrg(orgId);
-    SemanticAnswerKVCache.invalidateOrg(orgId);
-    await ctx.runMutation(internal.system.cache.invalidateOrgCache, {
-      organizationId: orgId,
-    });
-
-    return {
-      url: await ctx.storage.getUrl(storageId),
-      entryId,
-    };
   },
 });
 
@@ -314,21 +333,42 @@ export const list = query({
       });
     }
 
-    const namespace = await rag.getNamespace(ctx, {
-      namespace: orgId,
-    });
+    const [standardNamespace, largeNamespace] = await Promise.all([
+      rag.getNamespace(ctx, { namespace: orgId }),
+      ragLarge.getNamespace(ctx, {
+        namespace: getTieredNamespace(orgId, "large"),
+      }),
+    ]);
 
-    if (!namespace) {
+    if (!standardNamespace && !largeNamespace) {
       return { page: [], isDone: true, continueCursor: "" };
     }
 
-    const results = await rag.list(ctx, {
-      namespaceId: namespace.namespaceId,
-      paginationOpts: args.paginationOpts,
-    });
+    const primaryResults = standardNamespace
+      ? await rag.list(ctx, {
+          namespaceId: standardNamespace.namespaceId,
+          paginationOpts: args.paginationOpts,
+        })
+      : await ragLarge.list(ctx, {
+          namespaceId: largeNamespace!.namespaceId,
+          paginationOpts: args.paginationOpts,
+        });
+
+    let combinedEntries = primaryResults.page;
+    if (
+      standardNamespace &&
+      largeNamespace &&
+      args.paginationOpts.cursor === null
+    ) {
+      const largeResults = await ragLarge.list(ctx, {
+        namespaceId: largeNamespace.namespaceId,
+        paginationOpts: { numItems: 100, cursor: null },
+      });
+      combinedEntries = [...combinedEntries, ...largeResults.page];
+    }
 
     const files = await Promise.all(
-      results.page
+      combinedEntries
         .filter((entry) => entry.metadata?.uploadedBy === orgId)
         .map((entry) => convertEntryToPublicFile(ctx, entry)),
     );
@@ -339,8 +379,8 @@ export const list = query({
 
     return {
       page: filteredFiles,
-      isDone: results.isDone,
-      continueCursor: results.continueCursor,
+      isDone: primaryResults.isDone,
+      continueCursor: primaryResults.continueCursor,
     };
   },
 });

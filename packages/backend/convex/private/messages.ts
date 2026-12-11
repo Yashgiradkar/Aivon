@@ -47,6 +47,11 @@ export const enhanceResponse = action({
       });
     }
 
+    const prompt = sanitizeUserInput(
+      assertBoundedText(args.prompt, MAX_OPERATOR_PROMPT_LENGTH, "Prompt"),
+      MAX_OPERATOR_PROMPT_LENGTH,
+    ).sanitizedText;
+
     const admission = await ctx.runMutation(
       internal.system.rateLimits.checkAndAdmit,
       {
@@ -61,26 +66,33 @@ export const enhanceResponse = action({
       });
     }
 
-    const prompt = sanitizeUserInput(
-      assertBoundedText(args.prompt, MAX_OPERATOR_PROMPT_LENGTH, "Prompt"),
-      MAX_OPERATOR_PROMPT_LENGTH,
-    ).sanitizedText;
+    let actualTokensUsed = 0;
+    try {
+      const response = await generateText({
+        model: openai("gpt-4o-mini"),
+        messages: [
+          {
+            role: "system",
+            content: OPERATOR_MESSAGE_ENHANCEMENT_PROMPT,
+          },
+          {
+            role: "user",
+            content: prompt,
+          },
+        ],
+      });
 
-    const response = await generateText({
-      model: openai("gpt-4o-mini"),
-      messages: [
-        {
-          role: "system",
-          content: OPERATOR_MESSAGE_ENHANCEMENT_PROMPT,
-        },
-        {
-          role: "user",
-          content: prompt,
-        },
-      ],
-    });
-
-    return response.text;
+      actualTokensUsed =
+        response.usage?.totalTokens ??
+        Math.max(50, Math.ceil((prompt.length + response.text.length) / 4));
+      return response.text;
+    } finally {
+      await ctx.runMutation(internal.system.rateLimits.reconcileTokens, {
+        organizationId: orgId,
+        estimatedTokensReserved: 800,
+        actualTokensUsed,
+      });
+    }
   },
 });
 

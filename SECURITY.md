@@ -108,7 +108,7 @@ flowchart TD
    - **PDF Security**:
      - Strict `%%EOF` trailer verification.
      - Hard limit of 200 pages (`MAX_PDF_PAGE_COUNT`).
-     - Active code detection: Blocks `/JavaScript`, `/JS`, `/Launch`, `/EmbeddedFile`, `/RichMedia`, `/SubmitForm`, `/ImportData`, `/GoToR`, `/Sound`, `/Movie`, `/AcroForm/XFA`.
+     - Active code detection (scanning PDF dictionary structure outside binary `stream ... endstream` payloads, XMP packets, comments, and literal strings): Blocks `/JavaScript`, `/JS`, `/Launch`, `/RichMedia`, `/SubmitForm`, `/ImportData`, `/AcroForm/XFA`, `/XFA` (including `#XX` hex-escaped name variants).
      - Recursive filter defense: Blocks decompression bombs (e.g., nested `/FlateDecode /FlateDecode` filter chains).
    - **Spreadsheet Security (CSV/TSV)**:
      - Formula Injection (DDE) prevention: Inspects every cell boundary for formula triggers (`=`, `+`, `-`, `@`, `|`, `%`) followed by execution keywords (`cmd`, `powershell`, `calc`, `dde`, `hyperlink`, `mshta`, `rundll32`, `cscript`, `wscript`).

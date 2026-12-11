@@ -339,8 +339,9 @@ Key test suites include:
 
 ### File upload failing
 - Check subscription status is `active`
+- Verify Convex deployment env vars (`cd packages/backend && npx convex env list`): `scanUploadForMalware` fails closed unless `MALWARE_SCANNER_URL` + `MALWARE_SCANNER_TOKEN` are set, or `TEST_MALWARE_SCANNER_MOCK=clean` is set for local dev (`npx convex env set TEST_MALWARE_SCANNER_MOCK clean`)
 - Verify Convex file storage is enabled
-- Supported MIME types: `image/jpeg`, `image/png`, `image/webp`, `image/gif`, `application/pdf`, `text/*`
+- Supported extensions: `.pdf`, `.txt`, `.csv`, `.tsv`, `.json`, `.md`, `.markdown`, `.png`, `.jpg`, `.jpeg`, `.webp`
 
 ### Auth redirect loop
 - Ensure `CLERK_JWT_ISSUER_DOMAIN` matches the Clerk application's JWT template domain

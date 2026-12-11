@@ -54,6 +54,12 @@ export const checkAndAdmit = internalMutation({
       return { allowed: true };
     }
 
+    // Auto-heal leaked concurrency slots if no activity has occurred for > 60 seconds
+    const activeConcurrency =
+      record.concurrentOperationsActive > 0 && now - record.lastActiveAt > 60_000
+        ? 0
+        : record.concurrentOperationsActive;
+
     const { decision, updatedUsage } = RateLimiterLogic.evaluateAdmission(
       {
         tier: record.tier as SubscriptionTier,
@@ -62,7 +68,7 @@ export const checkAndAdmit = internalMutation({
         monthlyPeriodStart: record.monthlyPeriodStart,
         requestsThisMinute: record.requestsThisMinute,
         minuteWindowStart: record.minuteWindowStart,
-        concurrentOperationsActive: record.concurrentOperationsActive,
+        concurrentOperationsActive: activeConcurrency,
       },
       {
         isExpensiveOp: args.isExpensiveOp,

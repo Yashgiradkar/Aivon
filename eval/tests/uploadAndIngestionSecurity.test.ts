@@ -291,6 +291,21 @@ export async function runUploadAndIngestionSecurityTests(): Promise<void> {
     "PDF contains active or embedded content that is not allowed"
   );
 
+  // PDF with hex-obfuscated /J#53 name
+  const pdfWithHexJs = "%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Names << /J#53 3 0 R >> >>\nendobj\n%%EOF";
+  assertThrowsBadRequest(
+    () => validateKnowledgeBaseUpload("hex-obfuscated.pdf", createBuffer(pdfWithHexJs)),
+    "PDF contains active or embedded content that is not allowed"
+  );
+
+  // PDF with /JavaScript placed right after endstream
+  const pdfWithJsAfterStream =
+    "%PDF-1.4\n1 0 obj\n<< /Length 4 >>\nstream\nabcd\nendstream\n/Names << /JavaScript 3 0 R >>\nendobj\n%%EOF";
+  assertThrowsBadRequest(
+    () => validateKnowledgeBaseUpload("after-stream.pdf", createBuffer(pdfWithJsAfterStream)),
+    "PDF contains active or embedded content that is not allowed"
+  );
+
   // PDF with recursive FlateDecode filters (decompression bomb)
   const pdfWithFlateBomb = "%PDF-1.4\n1 0 obj\n<< /Length 100 /Filter [/FlateDecode /FlateDecode] >>\nstream\n...\nendstream\nendobj\n%%EOF";
   assertThrowsBadRequest(
@@ -363,6 +378,66 @@ export async function runUploadAndIngestionSecurityTests(): Promise<void> {
   const pdfResult = validateKnowledgeBaseUpload("manual.pdf", createBuffer(validPdfContent));
   assert.equal(pdfResult.filename, "manual.pdf");
   assert.equal(pdfResult.mimeType, "application/pdf");
+
+  // Valid PDF with compressed stream bytes containing "/JS", "/js", and a "/URI (.../js/...)" link
+  const validPdfWithStreams =
+    "%PDF-1.5\n" +
+    "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n" +
+    "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n" +
+    "3 0 obj\n<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Annots [<< /Subtype /Link /A << /S /URI /URI (https://example.com/js/docs.html) >> >>] >>\nendobj\n" +
+    "4 0 obj\n<< /Length 42 /Filter /FlateDecode >>\nstream\n\x78\x9c/JS /js /Launch /Type /Page binarydata\nendstream\nendobj\n" +
+    "%%EOF";
+  const pdfStreamResult = validateKnowledgeBaseUpload("compressed-guide.pdf", createBuffer(validPdfWithStreams));
+  assert.equal(pdfStreamResult.filename, "compressed-guide.pdf");
+  assert.equal(pdfStreamResult.mimeType, "application/pdf");
+
+  // Valid PDF with trailing spaces after `stream`, fake `endstream` inside binary length-declared stream,
+  // literal string containing "/JS", and XMP metadata
+  const binaryStreamWithEndstream = "abc\nendstream\n/JS /Launch 12345";
+  const validPdfComplexStreams =
+    "%PDF-1.6\n" +
+    "% Comment with /JS\n" +
+    "1 0 obj\n<< /Type /Catalog /Pages 2 0 R /Metadata 5 0 R >>\nendobj\n" +
+    "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n" +
+    "3 0 obj\n<< /Type /Page /Parent 2 0 R /Title (Frontend /JS \\(React\\) Guide) /Contents 4 0 R >>\nendobj\n" +
+    `4 0 obj\n<< /Length ${binaryStreamWithEndstream.length} /Filter /FlateDecode >>stream  \r\n${binaryStreamWithEndstream}\r\nendstream\nendobj\n` +
+    "5 0 obj\n<< /Type /Metadata /Subtype /XML >>\nstream\n<?xpacket begin=''?><x:xmpmeta>/JS</x:xmpmeta><?xpacket end='w'?>\nendstream\nendobj\n" +
+    "%%EOF";
+  const pdfComplexResult = validateKnowledgeBaseUpload("complex-guide.pdf", createBuffer(validPdfComplexStreams));
+  assert.equal(pdfComplexResult.filename, "complex-guide.pdf");
+  assert.equal(pdfComplexResult.mimeType, "application/pdf");
+
+  // Valid PDF with indirect `/Length 6 0 R` and no newline immediately before `endstream`
+  const validPdfIndirectNoNewline =
+    "%PDF-1.6\n" +
+    "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n" +
+    "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n" +
+    "3 0 obj\n<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>\nendobj\n" +
+    "4 0 obj\n<< /Length 6 0 R /Filter /FlateDecode >>\nstream\n\x78\x9c/JS /Launch binarybytesendstream\nendobj\n" +
+    "6 0 obj\n27\nendobj\n" +
+    "%%EOF";
+  const pdfIndirectResult = validateKnowledgeBaseUpload(
+    "indirect-length.pdf",
+    createBuffer(validPdfIndirectNoNewline),
+  );
+  assert.equal(pdfIndirectResult.filename, "indirect-length.pdf");
+  assert.equal(pdfIndirectResult.mimeType, "application/pdf");
+
+  // Valid PDF/A-3 document with /EmbeddedFile metadata stream
+  const validPdfEmbeddedFile =
+    "%PDF-1.7\n" +
+    "1 0 obj\n<< /Type /Catalog /Pages 2 0 R /AF [5 0 R] >>\nendobj\n" +
+    "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n" +
+    "3 0 obj\n<< /Type /Page /Parent 2 0 R >>\nendobj\n" +
+    "5 0 obj\n<< /Type /Filespec /EF << /F 6 0 R >> >>\nendobj\n" +
+    "6 0 obj\n<< /Type /EmbeddedFile /Length 12 >>\nstream\n<xml>ok</xml>\nendstream\nendobj\n" +
+    "%%EOF";
+  const pdfEmbeddedResult = validateKnowledgeBaseUpload(
+    "invoice-pdfa3.pdf",
+    createBuffer(validPdfEmbeddedFile),
+  );
+  assert.equal(pdfEmbeddedResult.filename, "invoice-pdfa3.pdf");
+  assert.equal(pdfEmbeddedResult.mimeType, "application/pdf");
 
   // Valid PNG (signature 89 50 4E 47 0D 0A 1A 0A)
   const validPng = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00]);

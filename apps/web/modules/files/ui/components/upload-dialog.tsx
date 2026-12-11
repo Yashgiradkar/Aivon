@@ -1,7 +1,10 @@
 "use client";
 
 import { useAction } from "convex/react";
+import { ConvexError } from "convex/values";
 import { useState } from "react";
+import { AlertCircleIcon } from "lucide-react";
+import { toast } from "sonner";
 import {
   Dialog,
   DialogContent,
@@ -35,6 +38,7 @@ export const UploadDialog = ({
 
   const [uploadedFiles, setUploadedFiles] = useState<File[]>([]);
   const [isUploading, setIsUploading] = useState(false);
+  const [uploadError, setUploadError] = useState<string | null>(null);
   const [uploadForm, setUploadForm] = useState({
     category: "",
     filename: "",
@@ -44,6 +48,7 @@ export const UploadDialog = ({
     const file = acceptedFiles[0];
 
     if (file) {
+      setUploadError(null);
       setUploadedFiles([file]);
       if (!uploadForm.filename) {
         setUploadForm((prev) => ({ ...prev, filename: file.name }));
@@ -52,6 +57,7 @@ export const UploadDialog = ({
   };
 
   const handleUpload = async () => {
+    setUploadError(null);
     setIsUploading(true);
     try {
       const blob = uploadedFiles[0];
@@ -69,10 +75,21 @@ export const UploadDialog = ({
         category: uploadForm.category,
       });
 
+      toast.success("Document uploaded successfully.");
       onFileUploaded?.();
       handleCancel();
     } catch (error) {
-      console.error(error);
+      const message =
+        error instanceof ConvexError
+          ? (error.data as { message?: string })?.message ||
+            "Upload was rejected."
+          : (error as { data?: { message?: string }; message?: string })?.data
+              ?.message ||
+            (error instanceof Error
+              ? error.message
+              : "Failed to upload document. Please try again.");
+      setUploadError(message);
+      toast.error(message);
     } finally {
       setIsUploading(false);
     }
@@ -80,6 +97,7 @@ export const UploadDialog = ({
 
   const handleCancel = () => {
     onOpenChange(false);
+    setUploadError(null);
     setUploadedFiles([]);
     setUploadForm({
       category: "",
@@ -87,8 +105,15 @@ export const UploadDialog = ({
     });
   };
 
+  const handleDialogOpenChange = (nextOpen: boolean) => {
+    if (!nextOpen) {
+      setUploadError(null);
+    }
+    onOpenChange(nextOpen);
+  };
+
   return (
-    <Dialog onOpenChange={onOpenChange} open={open}>
+    <Dialog onOpenChange={handleDialogOpenChange} open={open}>
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>
@@ -156,6 +181,13 @@ export const UploadDialog = ({
             <DropzoneEmptyState />
             <DropzoneContent />
           </Dropzone>
+
+          {uploadError && (
+            <div className="flex items-start gap-2 rounded-md border border-destructive/30 bg-destructive/10 p-2.5 text-xs text-destructive">
+              <AlertCircleIcon className="mt-0.5 size-4 shrink-0" />
+              <p>{uploadError}</p>
+            </div>
+          )}
         </div>
 
         <DialogFooter>

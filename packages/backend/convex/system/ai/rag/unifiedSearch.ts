@@ -1,5 +1,5 @@
 import { internal } from "../../../_generated/api";
-import rag from "../rag";
+import rag, { getTieredNamespace, ragLarge } from "../rag";
 import { normalizeSearchQuery, cleanDenseQuery } from "./queryNormalizer";
 import { routeQuery, RetrievalStrategy, QueryClassification } from "./queryRouter";
 import { BM25Index, TenantBM25Cache } from "./bm25";
@@ -182,12 +182,49 @@ export async function executeUnifiedRetrieval(
   const executeDense = async () => {
     try {
       const denseQuery = cleanDenseQuery(query) || query;
-      const res = await rag.search(ctx, {
-        namespace: orgId,
-        query: denseQuery,
-        limit: Math.max(limit + 2, 6),
-      });
-      return res.entries || [];
+      const largeNamespace = getTieredNamespace(orgId, "large");
+      const [stdNs, largeNs] = await Promise.all([
+        rag.getNamespace(ctx, { namespace: orgId }),
+        ragLarge.getNamespace(ctx, { namespace: largeNamespace }),
+      ]);
+
+      const searchLimit = Math.max(limit + 2, 6);
+      const searches: Promise<{
+        entries?: Array<{
+          title?: string;
+          text?: string;
+          score?: number;
+          entryId?: string;
+        }>;
+      }>[] = [];
+
+      if (stdNs) {
+        searches.push(
+          rag.search(ctx, {
+            namespace: orgId,
+            query: denseQuery,
+            limit: searchLimit,
+          }),
+        );
+      }
+      if (largeNs) {
+        searches.push(
+          ragLarge.search(ctx, {
+            namespace: largeNamespace,
+            query: denseQuery,
+            limit: searchLimit,
+          }),
+        );
+      }
+
+      if (searches.length === 0) {
+        return [];
+      }
+
+      const settled = await Promise.all(searches);
+      return settled
+        .flatMap((res) => res.entries || [])
+        .sort((a, b) => (b.score ?? 0) - (a.score ?? 0));
     } catch (err) {
       console.error("[DenseSearch] Vector search failed:", err);
       return [];

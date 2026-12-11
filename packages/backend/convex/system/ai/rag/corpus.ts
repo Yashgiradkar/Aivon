@@ -1,6 +1,6 @@
 import { v } from "convex/values";
 import { internalQuery } from "../../../_generated/server";
-import rag from "../rag";
+import rag, { getTieredNamespace, ragLarge } from "../rag";
 
 export interface TenantCorpusChunk {
   id: string;
@@ -17,65 +17,75 @@ export interface TenantCorpusChunk {
 export const getTenantCorpus = internalQuery({
   args: { organizationId: v.string() },
   handler: async (ctx, args): Promise<TenantCorpusChunk[]> => {
-    const namespace = await rag.getNamespace(ctx, {
-      namespace: args.organizationId,
-    });
+    const [standardNamespace, largeNamespace] = await Promise.all([
+      rag.getNamespace(ctx, { namespace: args.organizationId }),
+      ragLarge.getNamespace(ctx, {
+        namespace: getTieredNamespace(args.organizationId, "large"),
+      }),
+    ]);
 
-    if (!namespace) {
+    const activeNamespaces = [
+      standardNamespace ? { instance: rag, namespace: standardNamespace } : null,
+      largeNamespace ? { instance: ragLarge, namespace: largeNamespace } : null,
+    ].filter((n): n is NonNullable<typeof n> => n !== null);
+
+    if (activeNamespaces.length === 0) {
       return [];
     }
 
     const corpusChunks: TenantCorpusChunk[] = [];
-    // Paginate through all entries (hard-capped at 500 to stay within
-    // Convex action time limits; revisit if corpora exceed this scale).
+    // Paginate through all entries across standard and large-tier namespaces
+    // (hard-capped at 500 entries to stay within Convex action time limits).
     const ENTRY_PAGE_SIZE = 100;
     const ENTRY_MAX = 500;
-    let entryCursor: string | null = null;
     let entryCount = 0;
 
-    do {
-      const entriesResult = await rag.list(ctx, {
-        namespaceId: namespace.namespaceId,
-        paginationOpts: { numItems: ENTRY_PAGE_SIZE, cursor: entryCursor },
-      });
+    for (const { instance, namespace } of activeNamespaces) {
+      let entryCursor: string | null = null;
+      do {
+        const entriesResult = await instance.list(ctx, {
+          namespaceId: namespace.namespaceId,
+          paginationOpts: { numItems: ENTRY_PAGE_SIZE, cursor: entryCursor },
+        });
 
-      for (const entry of entriesResult.page) {
-        entryCount++;
-        try {
-          // Paginate through chunks within each entry (hard-capped at 200).
-          const CHUNK_PAGE_SIZE = 50;
-          const CHUNK_MAX = 200;
-          let chunkCursor: string | null = null;
-          let chunkCount = 0;
+        for (const entry of entriesResult.page) {
+          entryCount++;
+          try {
+            // Paginate through chunks within each entry (hard-capped at 200).
+            const CHUNK_PAGE_SIZE = 50;
+            const CHUNK_MAX = 200;
+            let chunkCursor: string | null = null;
+            let chunkCount = 0;
 
-          do {
-            const chunksResult = await rag.listChunks(ctx, {
-              entryId: entry.entryId,
-              paginationOpts: { numItems: CHUNK_PAGE_SIZE, cursor: chunkCursor },
-            });
+            do {
+              const chunksResult = await instance.listChunks(ctx, {
+                entryId: entry.entryId,
+                paginationOpts: { numItems: CHUNK_PAGE_SIZE, cursor: chunkCursor },
+              });
 
-            for (const chunk of chunksResult.page) {
-              if (chunk.text && chunk.text.trim()) {
-                corpusChunks.push({
-                  id: `${entry.entryId}_chunk_${chunk.order}`,
-                  entryId: entry.entryId,
-                  title: entry.title || "Knowledge Document",
-                  text: chunk.text,
-                  order: chunk.order,
-                });
+              for (const chunk of chunksResult.page) {
+                if (chunk.text && chunk.text.trim()) {
+                  corpusChunks.push({
+                    id: `${entry.entryId}_chunk_${chunk.order}`,
+                    entryId: entry.entryId,
+                    title: entry.title || "Knowledge Document",
+                    text: chunk.text,
+                    order: chunk.order,
+                  });
+                }
               }
-            }
 
-            chunkCount += chunksResult.page.length;
-            chunkCursor = chunksResult.isDone ? null : chunksResult.continueCursor;
-          } while (chunkCursor && chunkCount < CHUNK_MAX);
-        } catch (err) {
-          console.error(`[getTenantCorpus] Failed to load chunks for entry ${entry.entryId}:`, err);
+              chunkCount += chunksResult.page.length;
+              chunkCursor = chunksResult.isDone ? null : chunksResult.continueCursor;
+            } while (chunkCursor && chunkCount < CHUNK_MAX);
+          } catch (err) {
+            console.error(`[getTenantCorpus] Failed to load chunks for entry ${entry.entryId}:`, err);
+          }
         }
-      }
 
-      entryCursor = entriesResult.isDone ? null : entriesResult.continueCursor;
-    } while (entryCursor && entryCount < ENTRY_MAX);
+        entryCursor = entriesResult.isDone ? null : entriesResult.continueCursor;
+      } while (entryCursor && entryCount < ENTRY_MAX);
+    }
 
     return corpusChunks;
   },

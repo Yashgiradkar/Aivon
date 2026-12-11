@@ -139,26 +139,6 @@ export const create = action({
       });
     }
 
-    // Tenant-level distributed rate limit admission (Free / Pro / Enterprise)
-    const tenantAdmission = await ctx.runMutation(
-      internal.system.rateLimits.checkAndAdmit,
-      {
-        organizationId: conversation.organizationId,
-        estimatedTokens: 600,
-      },
-    );
-    if (!tenantAdmission.allowed) {
-      const quotaExceeded =
-        "reason" in tenantAdmission &&
-        tenantAdmission.reason === "QUOTA_EXHAUSTED";
-      throw new ConvexError({
-        code: quotaExceeded ? "QUOTA_EXHAUSTED" : "RATE_LIMITED",
-        message: quotaExceeded
-          ? "Monthly AI token quota exceeded for your organization's subscription plan. Please upgrade to continue."
-          : "Organization rate limit reached. Please wait a moment before sending more messages.",
-      });
-    }
-
     if (args.prompt.length > MAX_PROMPT_LENGTH) {
       throw new ConvexError({
         code: "BAD_REQUEST",
@@ -184,84 +164,107 @@ export const create = action({
       });
     }
 
-    // Refresh contact session asynchronously so message creation TTFB is immediate
-    await ctx.scheduler.runAfter(0, internal.system.contactSessions.refresh, {
-      contactSessionId: args.contactSessionId,
-    });
-
-    const cleanPrompt = moderation.sanitizedText;
-
-    // Fetch active long-term memories for this customer
-    const customerIdentifier =
-      contactSession.email || String(args.contactSessionId);
-
-    const savedUserMessage = await saveMessage(ctx, components.agent, {
-      threadId: args.threadId,
-      message: {
-        role: "user",
-        content: cleanPrompt,
-      },
-    });
-
-    await ctx.runMutation(internal.system.conversations.updateLastMessage, {
-      conversationId: conversation._id,
-      lastMessageText: cleanPrompt,
-      lastMessageRole: "user",
-      lastMessageAt: Date.now(),
-    });
-
-    if (shouldTriggerAgent) {
-      const orchestration = await orchestrateConversationTurn(ctx, {
+    // Tenant-level distributed rate limit admission (Free / Pro / Enterprise)
+    const tenantAdmission = await ctx.runMutation(
+      internal.system.rateLimits.checkAndAdmit,
+      {
         organizationId: conversation.organizationId,
-        conversationId: conversation._id,
-        threadId: args.threadId,
+        estimatedTokens: 600,
+      },
+    );
+    if (!tenantAdmission.allowed) {
+      const quotaExceeded =
+        "reason" in tenantAdmission &&
+        tenantAdmission.reason === "QUOTA_EXHAUSTED";
+      throw new ConvexError({
+        code: quotaExceeded ? "QUOTA_EXHAUSTED" : "RATE_LIMITED",
+        message: quotaExceeded
+          ? "Monthly AI token quota exceeded for your organization's subscription plan. Please upgrade to continue."
+          : "Organization rate limit reached. Please wait a moment before sending more messages.",
+      });
+    }
+
+    let totalTokensUsed = 0;
+    try {
+      // Refresh contact session asynchronously so message creation TTFB is immediate
+      await ctx.scheduler.runAfter(0, internal.system.contactSessions.refresh, {
         contactSessionId: args.contactSessionId,
-        prompt: cleanPrompt,
-        promptMessageId: savedUserMessage.messageId,
-        channel: "chat",
       });
 
-      const lastText = orchestration.responseMessage;
-      const totalTokensUsed = orchestration.totalTokensUsed;
+      const cleanPrompt = moderation.sanitizedText;
 
-      if (!orchestration.assistantSavedInThread && lastText) {
-        await saveMessage(ctx, components.agent, {
-          threadId: args.threadId,
-          message: {
-            role: "assistant",
-            content: lastText,
-          },
-        });
-      }
+      // Fetch active long-term memories for this customer
+      const customerIdentifier =
+        contactSession.email || String(args.contactSessionId);
 
-      // Update last message with the assistant's response for real-time reactive subscription updates
+      const savedUserMessage = await saveMessage(ctx, components.agent, {
+        threadId: args.threadId,
+        message: {
+          role: "user",
+          content: cleanPrompt,
+        },
+      });
+
       await ctx.runMutation(internal.system.conversations.updateLastMessage, {
         conversationId: conversation._id,
-        lastMessageText: lastText,
-        lastMessageRole: "assistant",
+        lastMessageText: cleanPrompt,
+        lastMessageRole: "user",
         lastMessageAt: Date.now(),
       });
 
-      // Reconcile actual token consumption in distributed rate limiter
+      if (shouldTriggerAgent) {
+        const orchestration = await orchestrateConversationTurn(ctx, {
+          organizationId: conversation.organizationId,
+          conversationId: conversation._id,
+          threadId: args.threadId,
+          contactSessionId: args.contactSessionId,
+          prompt: cleanPrompt,
+          promptMessageId: savedUserMessage.messageId,
+          channel: "chat",
+        });
+
+        const lastText = orchestration.responseMessage;
+        totalTokensUsed = orchestration.totalTokensUsed;
+
+        if (!orchestration.assistantSavedInThread && lastText) {
+          await saveMessage(ctx, components.agent, {
+            threadId: args.threadId,
+            message: {
+              role: "assistant",
+              content: lastText,
+            },
+          });
+        }
+
+        // Update last message with the assistant's response for real-time reactive subscription updates
+        await ctx.runMutation(internal.system.conversations.updateLastMessage, {
+          conversationId: conversation._id,
+          lastMessageText: lastText,
+          lastMessageRole: "assistant",
+          lastMessageAt: Date.now(),
+        });
+
+        // Asynchronously enqueue durable memory extraction job for non-blocked turns
+        if (!orchestration.executionId.startsWith("blocked_")) {
+          await ctx.runMutation(internal.system.jobs.enqueueJob, {
+            organizationId: conversation.organizationId,
+            jobType: "memory_extraction",
+            payload: JSON.stringify({
+              organizationId: conversation.organizationId,
+              customerIdentifier,
+              conversationId: conversation._id,
+              text: `Customer: ${cleanPrompt}\nAssistant: ${lastText}`,
+            }),
+          });
+        }
+      }
+    } finally {
+      // Always reconcile token reservation and decrement active concurrency counter
       await ctx.runMutation(internal.system.rateLimits.reconcileTokens, {
         organizationId: conversation.organizationId,
         estimatedTokensReserved: 600,
         actualTokensUsed: totalTokensUsed,
       });
-
-      // Asynchronously enqueue durable memory extraction job for non-blocked turns
-      if (!orchestration.executionId.startsWith("blocked_")) {
-        await ctx.runMutation(internal.system.jobs.enqueueJob, {
-          organizationId: conversation.organizationId,
-          jobType: "memory_extraction",
-          payload: JSON.stringify({
-            organizationId: conversation.organizationId,
-            customerIdentifier,
-            conversationId: conversation._id,
-            text: `Customer: ${cleanPrompt}\nAssistant: ${lastText}`,
-          }),
-        });
-      }
     }
   },
 });

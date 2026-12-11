@@ -11,6 +11,16 @@ const rag = new RAG(components.rag, {
   embeddingDimension: 1536,
 });
 
+/**
+ * High-Precision RAG Instance (3072-dimensional text-embedding-3-large)
+ * Used automatically for >100-page documents or dense tabular/SLA terminology
+ * under dimension-segregated `${orgId}:large` namespaces.
+ */
+export const ragLarge = new RAG(components.rag, {
+  textEmbeddingModel: openai.embedding("text-embedding-3-large"),
+  embeddingDimension: 3072,
+});
+
 export default rag;
 
 // Export Adaptive Document Tiering logic, criteria, and namespace helpers
