@@ -17,9 +17,13 @@ const nextConfig = {
     ],
   },
   async headers() {
+    const dailyScriptDomains =
+      "https://c.daily.co https://*.daily.co https://*.dailywebrtc.com https://*.dailywebrtc.net";
+    const dailyConnectDomains =
+      "https://c.daily.co https://*.daily.co wss://*.daily.co https://*.dailywebrtc.com wss://*.dailywebrtc.com https://*.dailywebrtc.net wss://*.dailywebrtc.net";
     const csp = isDev
-      ? "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; connect-src 'self' https://*.convex.cloud wss://*.convex.cloud https://*.convex.site https://api.vapi.ai wss://*.vapi.ai ws: http:; media-src 'self' blob:; frame-ancestors http: https: 'self'; object-src 'none'; base-uri 'self'"
-      : "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; connect-src 'self' https://*.convex.cloud wss://*.convex.cloud https://*.convex.site https://api.vapi.ai wss://*.vapi.ai; media-src 'self' blob:; frame-ancestors https:; object-src 'none'; base-uri 'self'";
+      ? `default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' blob: ${dailyScriptDomains}; worker-src 'self' blob: ${dailyScriptDomains}; frame-src 'self' blob: ${dailyScriptDomains}; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; connect-src 'self' https://*.convex.cloud wss://*.convex.cloud https://*.convex.site https://api.vapi.ai https://*.vapi.ai wss://*.vapi.ai ${dailyConnectDomains} ws: http:; media-src 'self' blob: mediastream: https:; frame-ancestors http: https: 'self'; object-src 'none'; base-uri 'self'`
+      : `default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' blob: ${dailyScriptDomains}; worker-src 'self' blob: ${dailyScriptDomains}; frame-src 'self' blob: ${dailyScriptDomains}; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; connect-src 'self' https://*.convex.cloud wss://*.convex.cloud https://*.convex.site https://api.vapi.ai https://*.vapi.ai wss://*.vapi.ai ${dailyConnectDomains}; media-src 'self' blob: mediastream: https:; frame-ancestors https:; object-src 'none'; base-uri 'self'`;
 
     return [
       // Security headers applied only to app routes — NOT to /_next/static assets.
@@ -32,7 +36,7 @@ const nextConfig = {
           { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
           {
             key: "Permissions-Policy",
-            value: "camera=(self), microphone=(self), geolocation=()",
+            value: "camera=(self), microphone=*, geolocation=()",
           },
           {
             key: "Strict-Transport-Security",

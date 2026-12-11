@@ -1,5 +1,4 @@
-// @ts-ignore
-import { definePlaygroundAPI } from "@convex-dev/agent-playground";
+import { definePlaygroundAPI } from "./lib/playgroundLoader";
 import { components } from "./_generated/api";
 
 import { supportAgent } from "./system/ai/agents/supportAgent";

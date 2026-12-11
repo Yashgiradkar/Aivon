@@ -52,7 +52,7 @@ const nextConfig = {
           { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
           {
             key: "Permissions-Policy",
-            value: "camera=(), microphone=(), geolocation=()",
+            value: "camera=(), microphone=*, geolocation=()",
           },
           { key: "X-Frame-Options", value: "DENY" },
           {
@@ -76,7 +76,7 @@ const nextConfig = {
               // Dynamic code evaluation removed in production (SEC-01).
               // 'unsafe-inline' retained for Clerk component styling compatibility.
               `script-src 'self' 'unsafe-inline' ${devEvalDirective} ${clerkUrl} https://*.clerk.accounts.dev https://*.accounts.dev https://challenges.cloudflare.com`.replace(/\s+/g, " ").trim(),
-              `connect-src 'self' ${clerkUrl} https://*.clerk.accounts.dev https://*.accounts.dev ${process.env.NEXT_PUBLIC_CONVEX_URL ?? ""} https://*.convex.cloud https://*.convex.site wss://*.convex.cloud https://*.sentry.io ${isDev ? "ws: http:" : ""}`.replace(/\s+/g, " ").trim(),
+              `connect-src 'self' ${clerkUrl} https://*.clerk.accounts.dev https://*.accounts.dev https://api.clerk.com https://clerk-telemetry.com ${process.env.NEXT_PUBLIC_CONVEX_URL ?? ""} https://*.convex.cloud https://*.convex.site wss://*.convex.cloud https://*.sentry.io ${isDev ? "ws: http:" : ""}`.replace(/\s+/g, " ").trim(),
               "img-src 'self' data: blob: https:",
               "style-src 'self' 'unsafe-inline'",
               "font-src 'self' data:",
@@ -86,7 +86,7 @@ const nextConfig = {
               `frame-src 'self' ${clerkUrl} https://*.clerk.accounts.dev https://*.accounts.dev https://challenges.cloudflare.com`.replace(/\s+/g, " ").trim(),
               "frame-ancestors 'none'",
               "base-uri 'self'",
-              "form-action 'self'",
+              `form-action 'self' ${clerkUrl} https://*.clerk.accounts.dev https://*.accounts.dev`.replace(/\s+/g, " ").trim(),
               "object-src 'none'",
             ].join("; "),
           },

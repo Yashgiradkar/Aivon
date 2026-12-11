@@ -11,6 +11,7 @@
 import type * as constants from "../constants.js";
 import type * as http from "../http.js";
 import type * as lib_extractTextContent from "../lib/extractTextContent.js";
+import type * as lib_playgroundLoader from "../lib/playgroundLoader.js";
 import type * as lib_requestSecurity from "../lib/requestSecurity.js";
 import type * as lib_secrets from "../lib/secrets.js";
 import type * as lib_sessionToken from "../lib/sessionToken.js";
@@ -133,6 +134,7 @@ declare const fullApi: ApiFromModules<{
   constants: typeof constants;
   http: typeof http;
   "lib/extractTextContent": typeof lib_extractTextContent;
+  "lib/playgroundLoader": typeof lib_playgroundLoader;
   "lib/requestSecurity": typeof lib_requestSecurity;
   "lib/secrets": typeof lib_secrets;
   "lib/sessionToken": typeof lib_sessionToken;

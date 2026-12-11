@@ -16,26 +16,32 @@ const isOrgFreeRoute = createRouteMatcher([
   "/travel(.*)",
 ]);
 
-export default clerkMiddleware(async (auth, req) => {
-  const { userId, orgId } = await auth();
+export default clerkMiddleware(
+  async (auth, req) => {
+    const { userId, orgId } = await auth();
 
-  if (!isPublicRoute(req)) {
-    await auth.protect();
-  }
+    if (!isPublicRoute(req)) {
+      await auth.protect();
+    }
 
-  if (userId && !orgId && !isOrgFreeRoute(req)) {
-    const searchParams = new URLSearchParams({
-      redirectUrl: req.nextUrl.pathname,
-    });
+    if (userId && !orgId && !isOrgFreeRoute(req)) {
+      const searchParams = new URLSearchParams({
+        redirectUrl: req.nextUrl.pathname,
+      });
 
-    const orgSelection = new URL(
-      `/org-selection?${searchParams.toString()}`,
-      req.url,
-    );
+      const orgSelection = new URL(
+        `/org-selection?${searchParams.toString()}`,
+        req.url,
+      );
 
-    return NextResponse.redirect(orgSelection);
-  }
-});
+      return NextResponse.redirect(orgSelection);
+    }
+  },
+  {
+    signInUrl: "/sign-in",
+    signUpUrl: "/sign-up",
+  },
+);
 
 export const config = {
   matcher: [

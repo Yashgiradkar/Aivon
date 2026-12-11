@@ -29,6 +29,7 @@ export const VapiFormFields = ({ form }: VapiFormFieldsProps) => {
   const { data: assistants, isLoading: assistantsLoading } = useVapiAssistants();
   const { data: phoneNumbers, isLoading: phoneNumbersLoading } = useVapiPhoneNumbers();
   const [manualAssistant, setManualAssistant] = useState(false);
+  const [manualPhoneNumber, setManualPhoneNumber] = useState(false);
 
   const disabled = form.formState.isSubmitting;
 
@@ -108,34 +109,57 @@ export const VapiFormFields = ({ form }: VapiFormFieldsProps) => {
         name="vapiSettings.phoneNumber"
         render={({ field }) => (
           <FormItem>
-            <FormLabel>Display Phone Number</FormLabel>
-            <Select
-              disabled={phoneNumbersLoading || disabled}
-              onValueChange={field.onChange}
-              value={field.value || "none"}
-            >
+            <div className="flex items-center justify-between">
+              <FormLabel>Display Phone Number</FormLabel>
+              <button
+                type="button"
+                className="text-xs text-primary underline hover:opacity-80"
+                onClick={() => setManualPhoneNumber(!manualPhoneNumber)}
+              >
+                {manualPhoneNumber ? "Select from list" : "Enter number manually"}
+              </button>
+            </div>
+
+            {manualPhoneNumber || (phoneNumbers.length === 0 && !phoneNumbersLoading) ? (
               <FormControl>
-                <SelectTrigger>
-                  <SelectValue
-                    placeholder={
-                      phoneNumbersLoading
-                        ? "Loading phone numbers..."
-                        : "Select a phone number"
-                    }
-                  />
-                </SelectTrigger>
+                <Input
+                  {...field}
+                  placeholder="e.g. +15551234567"
+                  disabled={disabled}
+                />
               </FormControl>
-              <SelectContent>
-                <SelectItem value="none">None</SelectItem>
-                {phoneNumbers.map((phone) => (
-                  <SelectItem key={phone.id} value={phone.number || phone.id}>
-                    {phone.number || "Unknown"} - {phone.name || "Unnamed"}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+            ) : (
+              <Select
+                disabled={phoneNumbersLoading || disabled}
+                onValueChange={field.onChange}
+                value={field.value || "none"}
+              >
+                <FormControl>
+                  <SelectTrigger>
+                    <SelectValue
+                      placeholder={
+                        phoneNumbersLoading
+                          ? "Loading phone numbers..."
+                          : "Select a phone number"
+                      }
+                    />
+                  </SelectTrigger>
+                </FormControl>
+                <SelectContent>
+                  <SelectItem value="none">None</SelectItem>
+                  {phoneNumbers.map((phone) => (
+                    <SelectItem key={phone.id} value={phone.number || phone.id}>
+                      {phone.number || "Unknown"} - {phone.name || "Unnamed"}
+                      {phone.status && phone.status !== "active"
+                        ? ` (${phone.status})`
+                        : ""}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            )}
             <FormDescription>
-              Phone number to display in the widget
+              Phone number displayed in the widget contact screen (must be an active inbound/reachable E.164 number).
             </FormDescription>
             <FormMessage />
           </FormItem>

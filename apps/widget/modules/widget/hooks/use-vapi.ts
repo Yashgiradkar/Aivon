@@ -112,7 +112,7 @@ export const useVapi = (): UseVapiReturn => {
       return;
     }
 
-    const vapi = new Vapi(effectiveApiKey);
+    const vapi = new Vapi(effectiveApiKey, undefined, { avoidEval: true });
     vapiRef.current = vapi;
 
     // --- Call lifecycle ---
@@ -206,10 +206,42 @@ export const useVapi = (): UseVapiReturn => {
     // --- Errors ---
     vapi.on("error", (error) => {
       isStartingRef.current = false;
+      const errObj =
+        error && typeof error === "object"
+          ? (error as Record<string, any>)
+          : null;
+      const candidates = [
+        errObj?.error?.errorMsg,
+        errObj?.error?.error?.msg,
+        errObj?.error?.error?.message,
+        errObj?.error?.msg,
+        errObj?.error?.message,
+        errObj?.errorMsg,
+        errObj?.message,
+      ];
+      const stringMsg = candidates.find(
+        (candidate): candidate is string =>
+          typeof candidate === "string" && candidate.trim().length > 0
+      );
+      const errorType = errObj?.type ?? errObj?.error?.type;
+      const hasDetails = Boolean(
+        stringMsg || errorType || typeof error === "string"
+      );
+
       const message =
-        error?.message ??
-        (typeof error === "string" ? error : "An error occurred during the call.");
-      console.error("[Vapi] Error:", error);
+        typeof error === "string"
+          ? error
+          : stringMsg ??
+            (errorType === "ejected" || errObj?.action === "error" || errObj?.error?.action === "error"
+              ? "Voice session ended unexpectedly. Please check your Vapi assistant configuration and try again."
+              : "An error occurred during the voice call.");
+
+      if (hasDetails) {
+        console.warn("[Vapi] Error:", message, error);
+      } else {
+        console.warn("[Vapi] Call error event received without details.");
+      }
+
       setErrorMessage(message);
       setCallState("error");
     });
@@ -326,16 +358,72 @@ export const useVapi = (): UseVapiReturn => {
     setLiveTranscript("");
     currentTurnIdRef.current = 0;
 
-    // Step 1: Request microphone permission explicitly for better UX
-    setCallState("requesting-microphone");
-    try {
-      await navigator.mediaDevices.getUserMedia({ audio: true });
-    } catch {
+    // Step 1: Request microphone permission explicitly for better UX, then release
+    // the preflight stream immediately so Vapi/Daily can open the mic cleanly.
+    if (
+      typeof navigator === "undefined" ||
+      !navigator.mediaDevices?.getUserMedia
+    ) {
       setErrorMessage(
-        "Microphone access denied. Please allow microphone access and try again."
+        "Microphone access is unavailable in this browser context. Please use HTTPS or localhost."
       );
       setCallState("error");
       return;
+    }
+
+    setCallState("requesting-microphone");
+    let preflightStream: MediaStream | null = null;
+    try {
+      preflightStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    } catch (micErr) {
+      const errName = micErr instanceof Error ? micErr.name : "";
+      const errMsg = micErr instanceof Error ? micErr.message.toLowerCase() : "";
+      if (errName === "NotFoundError" || errName === "DevicesNotFoundError") {
+        setErrorMessage(
+          "No microphone detected. Please connect a microphone and try again."
+        );
+      } else if (errName === "NotReadableError" || errName === "TrackStartError") {
+        setErrorMessage(
+          "Microphone is in use by another app or unavailable. Close other apps using the mic and try again."
+        );
+      } else if (errMsg.includes("system")) {
+        setErrorMessage(
+          "Microphone access is blocked by your OS privacy settings. Enable Microphone access for your browser in System Settings and try again."
+        );
+      } else {
+        let permState: PermissionState | null = null;
+        try {
+          if (navigator.permissions?.query) {
+            const status = await navigator.permissions.query({
+              name: "microphone" as PermissionName,
+            });
+            permState = status.state;
+          }
+        } catch {
+          // Permissions API query for microphone is not supported in all browsers
+        }
+
+        const isInIframe =
+          typeof window !== "undefined" && window.self !== window.top;
+
+        if (permState === "denied") {
+          setErrorMessage(
+            "Microphone is set to Block in browser site settings. Click the site settings icon in the address bar, click Reset permission (or change Microphone to Ask/Allow), reload, and try again."
+          );
+        } else if (isInIframe && errMsg.includes("policy")) {
+          setErrorMessage(
+            "Microphone access is blocked by the host page's Permissions-Policy. Enable microphone permission on the parent page or iframe."
+          );
+        } else {
+          setErrorMessage(
+            "Microphone access denied. Please allow microphone access when prompted by your browser (or check browser site settings) and try again."
+          );
+        }
+      }
+      setCallState("error");
+      return;
+    } finally {
+      preflightStream?.getTracks().forEach((track) => track.stop());
     }
 
     // Step 2: Start Vapi call with ElevenLabs voice + Scribe overrides
@@ -421,7 +509,13 @@ export const useVapi = (): UseVapiReturn => {
   // ---------------------------------------------------------------------------
   const retryCall = useCallback(async () => {
     const vapi = vapiRef.current;
-    if (vapi && (callState === "connected" || callState === "listening" || callState === "speaking" || callState === "muted")) {
+    const wasActive =
+      vapi &&
+      (callState === "connected" ||
+        callState === "listening" ||
+        callState === "speaking" ||
+        callState === "muted");
+    if (wasActive) {
       vapi.stop();
     }
     setCallState("idle");
@@ -429,8 +523,9 @@ export const useVapi = (): UseVapiReturn => {
     setTranscript([]);
     setLiveTranscript("");
     currentTurnIdRef.current = 0;
-    // Small delay to allow stop to complete
-    await new Promise((r) => setTimeout(r, 300));
+    if (wasActive) {
+      await new Promise((r) => setTimeout(r, 300));
+    }
     await startCall();
   }, [callState, startCall]);
 

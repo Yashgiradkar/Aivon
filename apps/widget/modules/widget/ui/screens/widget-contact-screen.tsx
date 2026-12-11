@@ -4,13 +4,13 @@ import { WidgetHeader } from "@/modules/widget/ui/components/widget-header";
 import { useAtomValue, useSetAtom } from "jotai";
 import { screenAtom, widgetSettingsAtom } from "../../atoms/widget-atoms";
 import { useState } from "react";
-import Link from "next/link";
 
 export const WidgetContactScreen = () => {
   const setScreen = useSetAtom(screenAtom);
   const widgetSettings = useAtomValue(widgetSettingsAtom);
 
-  const phoneNumber = widgetSettings?.vapiSettings?.phoneNumber;
+  const phoneNumber = widgetSettings?.vapiSettings?.phoneNumber?.trim() || "";
+  const telHref = phoneNumber.replace(/[^+\d]/g, "");
 
   const [copied, setCopied] = useState(false);
   const handleCopy = async () => {
@@ -47,12 +47,13 @@ export const WidgetContactScreen = () => {
           <PhoneIcon className="size-6 text-muted-foreground" />
         </div>
         <p className="text-muted-foreground">Available 24/7</p>
-        <p className="font-bold text-2xl">{phoneNumber}</p>
+        <p className="font-bold text-2xl">{phoneNumber || "Not configured"}</p>
       </div>
       <div className="border-t bg-background p-4">
         <div className="flex flex-col items-center gap-y-2">
           <Button
             className="w-full"
+            disabled={!phoneNumber}
             onClick={handleCopy}
             size="lg"
             variant="outline"
@@ -69,11 +70,11 @@ export const WidgetContactScreen = () => {
               </>
             )}
           </Button>
-          <Button asChild className="w-full" size="lg">
-            <Link href={`tel:${phoneNumber}`}>
+          <Button asChild className="w-full" disabled={!telHref} size="lg">
+            <a href={telHref ? `tel:${telHref}` : undefined}>
               <PhoneIcon />
               Call Now
-            </Link>
+            </a>
           </Button>
         </div>
       </div>
