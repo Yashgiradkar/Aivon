@@ -82,6 +82,8 @@ export const useVapi = (): UseVapiReturn => {
   // Singleton Vapi instance — stored in ref to avoid stale closure issues
   const vapiRef = useRef<Vapi | null>(null);
   const isStartingRef = useRef(false); // duplicate-start guard
+  // Preserve specific Vapi server endedReason so follow-up call-end / generic Daily ejection errors don't overwrite it
+  const endedErrorReasonRef = useRef<string | null>(null);
   // Track current turn ID so stale speech-start events cannot revive ended turns
   const currentTurnIdRef = useRef<number>(0);
 
@@ -113,11 +115,34 @@ export const useVapi = (): UseVapiReturn => {
     }
 
     const vapi = new Vapi(effectiveApiKey, undefined, { avoidEval: true });
+    vapi.setVolume(1);
     vapiRef.current = vapi;
+
+    // Ensure remote assistant audio plays unmuted at full volume (handles iframe/browser policies)
+    vapi.on("audio", (player) => {
+      player.muted = false;
+      player.volume = 1;
+      console.info("[Vapi] Audio element attached:", {
+        muted: player.muted,
+        volume: player.volume,
+        paused: player.paused,
+        readyState: player.readyState,
+        hasSrcObject: Boolean(player.srcObject),
+      });
+      void player.play().catch((err) => {
+        console.warn("[Vapi] Audio autoplay prevented:", err);
+      });
+    });
+
+    vapi.on("local-audio-level-observer-error", (err) => {
+      console.warn("[Vapi] Local audio level observer error:", err);
+    });
 
     // --- Call lifecycle ---
     vapi.on("call-start", () => {
+      console.info("[Vapi] call-start");
       isStartingRef.current = false;
+      vapi.setVolume(1);
       setCallState("listening");
       setIsMuted(false);
       setVolumeLevel(0);
@@ -127,20 +152,24 @@ export const useVapi = (): UseVapiReturn => {
     vapi.on("call-end", () => {
       isStartingRef.current = false;
       currentTurnIdRef.current = 0; // reset turn tracking
-      setCallState("ended");
+      setCallState((prev) =>
+        prev === "error" || endedErrorReasonRef.current ? "error" : "ended"
+      );
       setVolumeLevel(0);
       setLocalVolumeLevel(0);
       setLiveTranscript("");
     });
 
-    // Granular start-progress events (available in SDK v2.x)
+    // Granular start-progress events (available in SDK v2.x/v3.x)
     vapi.on("call-start-progress", (event) => {
+      console.info("[Vapi] call-start-progress:", event.stage, event.status, event.metadata ?? "");
       if (event.status === "started") {
         setCallState("connecting");
       }
     });
 
     vapi.on("call-start-failed", (event) => {
+      console.warn("[Vapi] call-start-failed:", event);
       isStartingRef.current = false;
       setErrorMessage(event.error ?? "Failed to connect. Please try again.");
       setCallState("error");
@@ -175,6 +204,25 @@ export const useVapi = (): UseVapiReturn => {
     // We invalidate the current turn ID to prevent any late-arriving TTS
     // audio chunks from the previous response from playing.
     vapi.on("message", (message) => {
+      if (message.type === "status-update" && message.status === "ended") {
+        const endedReason =
+          typeof message.endedReason === "string" ? message.endedReason : "";
+        if (endedReason && endedReason !== "customer-ended-call") {
+          console.warn("[Vapi] Call ended with reason:", endedReason, message);
+          const friendlyReason =
+            endedReason === "call.start.error-subscription-insufficient-credits"
+              ? "Voice call could not start: insufficient Vapi account credits."
+              : endedReason === "assistant-not-found" ||
+                  endedReason === "assistant-not-valid"
+                ? "Voice assistant not found or invalid. Check the Assistant ID in Customization."
+                : `Voice call ended: ${endedReason}`;
+          endedErrorReasonRef.current = friendlyReason;
+          setErrorMessage(friendlyReason);
+          setCallState("error");
+        }
+        return;
+      }
+
       if (message.type === "user-interrupted") {
         // Invalidate current turn — stale speech-start events from the old
         // turn are now orphaned and will not update call state.
@@ -224,6 +272,14 @@ export const useVapi = (): UseVapiReturn => {
           typeof candidate === "string" && candidate.trim().length > 0
       );
       const errorType = errObj?.type ?? errObj?.error?.type;
+      if (errorType === "audio-start-failed") {
+        console.warn("[Vapi] Assistant audio playback failed:", error);
+        setErrorMessage(
+          "Your browser blocked assistant audio playback. Ensure this tab is unmuted and autoplay is allowed, then click Try Again."
+        );
+        setCallState("error");
+        return;
+      }
       const hasDetails = Boolean(
         stringMsg || errorType || typeof error === "string"
       );
@@ -242,7 +298,10 @@ export const useVapi = (): UseVapiReturn => {
         console.warn("[Vapi] Call error event received without details.");
       }
 
-      setErrorMessage(message);
+      const resolvedMessage =
+        endedErrorReasonRef.current ?? message;
+
+      setErrorMessage(resolvedMessage);
       setCallState("error");
     });
 
@@ -257,20 +316,39 @@ export const useVapi = (): UseVapiReturn => {
   // Build AssistantOverrides from org voiceConfig
   // ---------------------------------------------------------------------------
   const buildAssistantOverrides = useCallback(() => {
-    const overrides: Record<string, unknown> = {
-      variableValues: {
-        conversationId: conversationId ?? undefined,
-        organizationId: organizationId ?? undefined,
-      },
-    };
+    const variableValues: Record<string, string> = {};
+    if (conversationId) variableValues.conversationId = conversationId;
+    if (organizationId) variableValues.organizationId = organizationId;
 
-    if (!voiceConfig) return overrides;
+    const overrides: Record<string, unknown> =
+      Object.keys(variableValues).length > 0 ? { variableValues } : {};
+
+    if (!voiceConfig) return Object.keys(overrides).length > 0 ? overrides : undefined;
+
+    // Update active language for UI display
+    setActiveLanguage(voiceConfig.transcriberLanguage ?? "en");
+
+    // Only send voice/transcriber/speaking-plan overrides when ElevenLabs is
+    // connected for this org. Per Vapi docs, public-key web calls restrict
+    // non-variableValues overrides and unconfigured "11labs" overrides (or
+    // preset names like "rachel") fail the pipeline and eject the Daily room.
+    const canUseElevenLabsOverrides = Boolean(voiceConfig.hasElevenLabsPlugin);
+    if (!canUseElevenLabsOverrides) {
+      return Object.keys(overrides).length > 0 ? overrides : undefined;
+    }
 
     // --- TTS: ElevenLabs voice override ---
     if (voiceConfig.elevenLabsVoiceId) {
+      const voiceIdLower = voiceConfig.elevenLabsVoiceId.toLowerCase();
+      const normalizedVoiceId =
+        voiceIdLower === "sarah"
+          ? "EXAVITQu4vr4xnSDxMaL"
+          : voiceIdLower === "rachel"
+            ? "21m00Tcm4TlvDq8ikWAM"
+            : voiceConfig.elevenLabsVoiceId;
       overrides.voice = {
         provider: "11labs",
-        voiceId: voiceConfig.elevenLabsVoiceId,
+        voiceId: normalizedVoiceId,
         model: voiceConfig.elevenLabsModel ?? "eleven_turbo_v2_5",
         stability: voiceConfig.elevenLabsStability ?? 0.5,
         similarityBoost: voiceConfig.elevenLabsSimilarityBoost ?? 0.8,
@@ -307,15 +385,13 @@ export const useVapi = (): UseVapiReturn => {
     // --- Turn-taking: startSpeakingPlan ---
     overrides.startSpeakingPlan = {
       waitSeconds: voiceConfig.startSpeakingWaitSeconds ?? 0.4,
-      // For English: use LiveKit smart endpointing for best accuracy
-      // For other languages: fall back to transcription-based endpointing
-      smartEndpointingEnabled: voiceConfig.transcriberLanguage === "en" ? "livekit" : false,
+      // For English: use LiveKit smart endpointing plan (smartEndpointingEnabled is deprecated)
+      ...(voiceConfig.transcriberLanguage === "en" && {
+        smartEndpointingPlan: { provider: "livekit" },
+      }),
     };
 
-    // Update active language for UI display
-    setActiveLanguage(voiceConfig.transcriberLanguage ?? "en");
-
-    return overrides;
+    return Object.keys(overrides).length > 0 ? overrides : undefined;
   }, [voiceConfig, conversationId, organizationId]);
 
   // ---------------------------------------------------------------------------
@@ -353,6 +429,7 @@ export const useVapi = (): UseVapiReturn => {
     }
 
     // Reset state
+    endedErrorReasonRef.current = null;
     setErrorMessage(null);
     setTranscript([]);
     setLiveTranscript("");
@@ -437,7 +514,10 @@ export const useVapi = (): UseVapiReturn => {
       isStartingRef.current = false;
       const message =
         err instanceof Error ? err.message : "Failed to start call. Please try again.";
-      setErrorMessage(message);
+      const resolvedMessage =
+        endedErrorReasonRef.current ?? message;
+
+      setErrorMessage(resolvedMessage);
       setCallState("error");
     }
   }, [

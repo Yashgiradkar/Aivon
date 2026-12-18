@@ -289,12 +289,12 @@ interface VoiceLibraryItem {
 }
 
 const DEMO_VOICE_LIBRARY: VoiceLibraryItem[] = [
-  { voiceId: "rachel", name: "Rachel", category: "premade", labels: { gender: "female", accent: "american", use_case: "conversational" } },
+  { voiceId: "EXAVITQu4vr4xnSDxMaL", name: "Sarah", category: "premade", labels: { gender: "female", accent: "american", use_case: "conversational" } },
+  { voiceId: "21m00Tcm4TlvDq8ikWAM", name: "Rachel", category: "premade", labels: { gender: "female", accent: "american", use_case: "conversational" } },
   { voiceId: "drew", name: "Drew", category: "premade", labels: { gender: "male", accent: "american", use_case: "conversational" } },
   { voiceId: "paul", name: "Paul", category: "premade", labels: { gender: "male", accent: "american", use_case: "conversational" } },
   { voiceId: "matilda", name: "Matilda", category: "premade", labels: { gender: "female", accent: "american", use_case: "conversational" } },
   { voiceId: "adam", name: "Adam", category: "premade", labels: { gender: "male", accent: "american", use_case: "conversational" } },
-  { voiceId: "sarah", name: "Sarah", category: "premade", labels: { gender: "female", accent: "american", use_case: "conversational" } },
   { voiceId: "aria", name: "Aria", category: "premade", labels: { gender: "female", accent: "american", use_case: "social_media" } },
   { voiceId: "roger", name: "Roger", category: "premade", labels: { gender: "male", accent: "american", use_case: "social_media" } },
   { voiceId: "george", name: "George", category: "premade", labels: { gender: "male", accent: "british", use_case: "narration" } },

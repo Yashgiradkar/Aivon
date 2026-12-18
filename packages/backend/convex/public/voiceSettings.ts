@@ -22,8 +22,16 @@ export const getVoiceConfig = query({
 
     if (!settings?.voiceSettings) return null;
 
+    const elevenLabsPlugin = await ctx.db
+      .query("plugins")
+      .withIndex("by_organization_id_and_service", (q) =>
+        q.eq("organizationId", organizationId).eq("service", "elevenlabs")
+      )
+      .unique();
+
     const vs = settings.voiceSettings;
     return {
+      hasElevenLabsPlugin: Boolean(elevenLabsPlugin),
       elevenLabsVoiceId: vs.elevenLabsVoiceId,
       elevenLabsModel: vs.elevenLabsModel ?? "eleven_turbo_v2_5",
       elevenLabsStability: vs.elevenLabsStability ?? 0.5,

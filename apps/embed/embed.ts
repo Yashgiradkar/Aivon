@@ -108,8 +108,8 @@ import { chatBubbleIcon, closeIcon } from './icons';
       height: 100%;
       border: none;
     `;
-    // Add permissions for microphone and clipboard
-    iframe.allow = 'microphone *; clipboard-read *; clipboard-write *';
+    // Add permissions for microphone, audio autoplay, and clipboard
+    iframe.allow = 'microphone *; autoplay *; clipboard-read *; clipboard-write *';
     
     container.appendChild(iframe);
     document.body.appendChild(container);
