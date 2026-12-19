@@ -189,7 +189,70 @@ http.route({
       });
     }
 
-    // 2. End of call report — persist conversation transcript
+    // 2. Live call status updates — mirror Vapi voice calls into supportCalls
+    if (msgType === "status-update") {
+      const callObj = (message.call ?? {}) as Record<string, unknown>;
+      const varValues = (callObj.variableValues ?? {}) as Record<
+        string,
+        unknown
+      >;
+      const conversationId = varValues.conversationId as string | undefined;
+      const organizationId = varValues.organizationId as string | undefined;
+      const vapiCallId = callObj.id as string | undefined;
+      const vapiStatus = message.status as string | undefined;
+
+      if (
+        conversationId &&
+        organizationId &&
+        vapiCallId &&
+        isSafeOrganizationId(organizationId) &&
+        looksLikeConvexId(conversationId)
+      ) {
+        const conversation = await ctx.runQuery(
+          internal.system.conversations.getOne,
+          {
+            conversationId: conversationId as Id<"conversations">,
+          },
+        );
+        if (!conversation || conversation.organizationId !== organizationId) {
+          return new Response("Unauthorized", { status: 401 });
+        }
+
+        const mappedStatus =
+          vapiStatus === "in-progress"
+            ? ("in_progress" as const)
+            : vapiStatus === "ringing"
+              ? ("ringing" as const)
+              : vapiStatus === "ended"
+                ? ("ended" as const)
+                : vapiStatus === "queued"
+                  ? ("initiating" as const)
+                  : null;
+
+        if (mappedStatus) {
+          try {
+            await ctx.runMutation(
+              internal.system.vapiWebhook.upsertVoiceCallStatus,
+              {
+                conversationId: conversationId as Id<"conversations">,
+                vapiCallId,
+                status: mappedStatus,
+                durationSeconds: message.durationSeconds as number | undefined,
+              },
+            );
+          } catch (err) {
+            console.error("[VapiWebhook] Error updating call status:", err);
+          }
+        }
+      }
+
+      return new Response(JSON.stringify({ received: true }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+
+    // 3. End of call report — persist conversation transcript
     if (msgType === "end-of-call-report") {
       const callObj = (message.call ?? {}) as Record<string, unknown>;
       const varValues = (callObj.variableValues ?? {}) as Record<

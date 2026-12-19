@@ -207,19 +207,38 @@ export const useVapi = (): UseVapiReturn => {
       if (message.type === "status-update" && message.status === "ended") {
         const endedReason =
           typeof message.endedReason === "string" ? message.endedReason : "";
-        if (endedReason && endedReason !== "customer-ended-call") {
-          console.warn("[Vapi] Call ended with reason:", endedReason, message);
-          const friendlyReason =
-            endedReason === "call.start.error-subscription-insufficient-credits"
-              ? "Voice call could not start: insufficient Vapi account credits."
-              : endedReason === "assistant-not-found" ||
-                  endedReason === "assistant-not-valid"
-                ? "Voice assistant not found or invalid. Check the Assistant ID in Customization."
-                : `Voice call ended: ${endedReason}`;
-          endedErrorReasonRef.current = friendlyReason;
-          setErrorMessage(friendlyReason);
-          setCallState("error");
+        const normalEndReasons = new Set([
+          "customer-ended-call",
+          "assistant-ended-call",
+          "exceeded-max-duration",
+        ]);
+        if (!endedReason || normalEndReasons.has(endedReason)) {
+          return;
         }
+
+        console.warn("[Vapi] Call ended with reason:", endedReason, message);
+
+        if (endedReason === "silence-timed-out") {
+          const timeoutMsg =
+            "Call ended due to silence timeout (no speech detected). Check your microphone input and click Start Voice Call to try again.";
+          endedErrorReasonRef.current = timeoutMsg;
+          setErrorMessage(timeoutMsg);
+          setCallState("error");
+          return;
+        }
+
+        const friendlyReason =
+          endedReason === "call.start.error-subscription-insufficient-credits"
+            ? "Voice call could not start: insufficient Vapi account credits."
+            : endedReason === "assistant-not-found" ||
+                endedReason === "assistant-not-valid"
+              ? "Voice assistant not found or invalid. Check the Assistant ID in Customization."
+              : endedReason === "assistant-did-not-receive-customer-audio"
+                ? "Call ended because no microphone audio reached Vapi. Check your browser microphone input and try again."
+                : `Voice call ended: ${endedReason}`;
+        endedErrorReasonRef.current = friendlyReason;
+        setErrorMessage(friendlyReason);
+        setCallState("error");
         return;
       }
 

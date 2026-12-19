@@ -155,7 +155,7 @@ export default defineSchema({
     .index("by_organization_id_and_agent_id", ["organizationId", "agentId"]),
   supportCalls: defineTable({
     organizationId: v.string(),
-    queueEntryId: v.id("supportQueue"),
+    queueEntryId: v.optional(v.id("supportQueue")),
     conversationId: v.id("conversations"),
     contactSessionId: v.id("contactSessions"),
     agentId: v.optional(v.string()),
@@ -175,7 +175,8 @@ export default defineSchema({
   })
     .index("by_organization_id", ["organizationId"])
     .index("by_queue_entry_id", ["queueEntryId"])
-    .index("by_conversation_id", ["conversationId"]),
+    .index("by_conversation_id", ["conversationId"])
+    .index("by_vapi_call_id", ["vapiCallId"]),
   users: defineTable({
     name: v.string(),
   }),

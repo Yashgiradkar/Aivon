@@ -320,5 +320,114 @@ export const recordVoiceTranscript = internalMutation({
         lastMessageAt: now,
       });
     }
+
+    if (args.vapiCallId) {
+      const existingCall = await ctx.db
+        .query("supportCalls")
+        .withIndex("by_vapi_call_id", (q) =>
+          q.eq("vapiCallId", args.vapiCallId),
+        )
+        .first();
+      const summary = lastText
+        ? args.transcriptMessages
+            .slice(-4)
+            .map((m) => `${m.role === "assistant" ? "AI" : "Customer"}: ${m.text}`)
+            .join(" | ")
+            .slice(0, 500)
+        : undefined;
+
+      if (existingCall && existingCall.conversationId === args.conversationId) {
+        await ctx.db.patch(existingCall._id, {
+          status: "ended",
+          endedAt: now,
+          durationSeconds:
+            args.durationSeconds ??
+            Math.max(0, Math.round((now - existingCall.startedAt) / 1000)),
+          ...(summary ? { transcriptSummary: summary } : {}),
+        });
+      } else {
+        await ctx.db.insert("supportCalls", {
+          organizationId: conversation.organizationId,
+          conversationId: args.conversationId,
+          contactSessionId: conversation.contactSessionId,
+          agentId: "AI Voice Assistant",
+          vapiCallId: args.vapiCallId,
+          status: "ended",
+          startedAt: args.durationSeconds
+            ? now - Math.round(args.durationSeconds * 1000)
+            : now,
+          endedAt: now,
+          durationSeconds: args.durationSeconds,
+          ...(summary ? { transcriptSummary: summary } : {}),
+        });
+      }
+    }
+  },
+});
+
+// ---------------------------------------------------------------------------
+// Internal mutation: track live AI voice call status in supportCalls
+// ---------------------------------------------------------------------------
+export const upsertVoiceCallStatus = internalMutation({
+  args: {
+    conversationId: v.id("conversations"),
+    vapiCallId: v.string(),
+    status: v.union(
+      v.literal("initiating"),
+      v.literal("ringing"),
+      v.literal("in_progress"),
+      v.literal("ended"),
+      v.literal("failed"),
+    ),
+    durationSeconds: v.optional(v.number()),
+  },
+  handler: async (ctx, args) => {
+    const conversation = await ctx.db.get(args.conversationId);
+    if (!conversation) return;
+
+    const now = Date.now();
+    const existingCall = await ctx.db
+      .query("supportCalls")
+      .withIndex("by_vapi_call_id", (q) => q.eq("vapiCallId", args.vapiCallId))
+      .first();
+
+    if (existingCall && existingCall.conversationId === args.conversationId) {
+      const isTerminal = args.status === "ended" || args.status === "failed";
+      await ctx.db.patch(existingCall._id, {
+        status: args.status,
+        ...(args.status === "in_progress" && !existingCall.connectedAt
+          ? { connectedAt: now }
+          : {}),
+        ...(isTerminal ? { endedAt: now } : {}),
+        ...(isTerminal
+          ? {
+              durationSeconds:
+                args.durationSeconds ??
+                Math.max(
+                  0,
+                  Math.round(
+                    (now - (existingCall.connectedAt ?? existingCall.startedAt)) /
+                      1000,
+                  ),
+                ),
+            }
+          : {}),
+      });
+      return;
+    }
+
+    await ctx.db.insert("supportCalls", {
+      organizationId: conversation.organizationId,
+      conversationId: args.conversationId,
+      contactSessionId: conversation.contactSessionId,
+      agentId: "AI Voice Assistant",
+      vapiCallId: args.vapiCallId,
+      status: args.status,
+      startedAt: now,
+      ...(args.status === "in_progress" ? { connectedAt: now } : {}),
+      ...(args.status === "ended" || args.status === "failed"
+        ? { endedAt: now, durationSeconds: args.durationSeconds ?? 0 }
+        : {}),
+    });
   },
 });

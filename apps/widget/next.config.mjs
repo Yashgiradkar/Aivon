@@ -52,16 +52,32 @@ const nextConfig = {
           },
         ],
       },
-      // Long-lived immutable cache for hashed static assets
-      {
-        source: "/_next/static/:path*",
-        headers: [
-          {
-            key: "Cache-Control",
-            value: "public, max-age=31536000, immutable",
-          },
-        ],
-      },
+      // Long-lived immutable cache only for hashed production assets.
+      // Dev chunk filenames (e.g. webpack.js, layout.js) are unhashed; caching them
+      // as immutable causes stale chunk mismatches and webpack runtime crashes.
+      ...(isDev
+        ? [
+            {
+              source: "/_next/static/:path*",
+              headers: [
+                {
+                  key: "Cache-Control",
+                  value: "no-store, must-revalidate",
+                },
+              ],
+            },
+          ]
+        : [
+            {
+              source: "/_next/static/:path*",
+              headers: [
+                {
+                  key: "Cache-Control",
+                  value: "public, max-age=31536000, immutable",
+                },
+              ],
+            },
+          ]),
     ];
   },
 };
