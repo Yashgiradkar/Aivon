@@ -94,14 +94,23 @@ export const deleteFile = mutation({
       );
     }
 
-    // Invalidate BM25 index, in-memory retrieval cache, and semantic answer caches (L1 & L2)
-    // so stale answers are never served after a document is deleted.
+    // Targeted cache invalidation: evict only entries referencing this document
+    // across retrieval and semantic answer caches (L1 & L2), keeping unrelated entries warm.
+    const docKey = entry.key || entry.title || "";
     TenantBM25Cache.invalidate(orgId);
-    MultiTenantRetrievalCache.invalidateOrg(orgId);
+    if (docKey) {
+      MultiTenantRetrievalCache.invalidateByDocument(orgId, docKey);
+      await ctx.scheduler.runAfter(0, internal.system.cache.invalidateByDocument, {
+        organizationId: orgId,
+        documentKey: docKey,
+      });
+    } else {
+      MultiTenantRetrievalCache.invalidateOrg(orgId);
+      await ctx.scheduler.runAfter(0, internal.system.cache.invalidateOrgCache, {
+        organizationId: orgId,
+      });
+    }
     SemanticAnswerKVCache.invalidateOrg(orgId);
-    await ctx.scheduler.runAfter(0, internal.system.cache.invalidateOrgCache, {
-      organizationId: orgId,
-    });
   },
 });
 
@@ -308,14 +317,23 @@ export const addFile = action({
         }
       }
 
-      // Invalidate BM25 index, in-memory retrieval cache, and semantic answer caches (L1 & L2)
-      // so the new document is immediately available and stale answers are purged.
+      // Invalidate BM25 index and target only entries referencing this document
+      // when updating an existing file; for brand-new files also flush org caches
+      // so previously empty/negative results pick up the new document immediately.
       TenantBM25Cache.invalidate(orgId);
-      MultiTenantRetrievalCache.invalidateOrg(orgId);
       SemanticAnswerKVCache.invalidateOrg(orgId);
-      await ctx.runMutation(internal.system.cache.invalidateOrgCache, {
-        organizationId: orgId,
-      });
+      if (replacedEntry) {
+        MultiTenantRetrievalCache.invalidateByDocument(orgId, filename);
+        await ctx.runMutation(internal.system.cache.invalidateByDocument, {
+          organizationId: orgId,
+          documentKey: filename,
+        });
+      } else {
+        MultiTenantRetrievalCache.invalidateOrg(orgId);
+        await ctx.runMutation(internal.system.cache.invalidateOrgCache, {
+          organizationId: orgId,
+        });
+      }
 
       return {
         url: await ctx.storage.getUrl(storageId),

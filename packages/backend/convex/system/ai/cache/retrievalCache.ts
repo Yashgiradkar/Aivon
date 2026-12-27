@@ -19,6 +19,14 @@ const internalCache = new ProductionKVCache<RetrievalCacheEntry>({
   version: "v1",
 });
 
+// Reverse dependency index: `${orgId}::${docTitleLower}` -> Set<normalizedQuery>
+// Enables targeted per-document invalidation without wiping unrelated cached entries.
+const docToQueriesIndex = new Map<string, Set<string>>();
+
+function makeDocIndexKey(orgId: string, title: string): string {
+  return `${orgId}::${title.trim().toLowerCase()}`;
+}
+
 export class MultiTenantRetrievalCache {
   public static get(
     orgId: string,
@@ -46,6 +54,17 @@ export class MultiTenantRetrievalCache {
         isNegative,
       }
     );
+
+    for (const title of titles) {
+      if (!title?.trim()) continue;
+      const idxKey = makeDocIndexKey(orgId, title);
+      let queries = docToQueriesIndex.get(idxKey);
+      if (!queries) {
+        queries = new Set<string>();
+        docToQueriesIndex.set(idxKey, queries);
+      }
+      queries.add(query);
+    }
   }
 
   /**
@@ -69,17 +88,47 @@ export class MultiTenantRetrievalCache {
     );
   }
 
+  /**
+   * Targeted invalidation: evicts only cached retrieval entries that referenced
+   * the updated/deleted document, keeping unrelated queries warm.
+   */
+  public static invalidateByDocument(orgId: string, documentKey: string): number {
+    if (!orgId || !documentKey) return 0;
+    const idxKey = makeDocIndexKey(orgId, documentKey);
+    const queries = docToQueriesIndex.get(idxKey);
+    if (!queries || queries.size === 0) return 0;
+
+    let evicted = 0;
+    for (const query of queries) {
+      if (internalCache.delete(orgId, query)) {
+        evicted++;
+      }
+    }
+    docToQueriesIndex.delete(idxKey);
+    return evicted;
+  }
+
   public static invalidateOrg(orgId: string): void {
     if (!orgId) return;
     internalCache.invalidateTenant(orgId);
+    const prefix = `${orgId}::`;
+    for (const key of docToQueriesIndex.keys()) {
+      if (key.startsWith(prefix)) {
+        docToQueriesIndex.delete(key);
+      }
+    }
   }
 
   public static getStats() {
-    return internalCache.getStats();
+    return {
+      ...internalCache.getStats(),
+      indexedDocuments: docToQueriesIndex.size,
+    };
   }
 
   public static clear(): void {
     internalCache.clear();
+    docToQueriesIndex.clear();
   }
 
   public static pruneExpired(): number {

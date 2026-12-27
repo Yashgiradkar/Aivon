@@ -40,6 +40,7 @@ export const recordSemanticCacheEntry = internalMutation({
     canonicalQuery: v.string(),
     response: v.string(),
     evidenceReferences: v.array(v.string()),
+    sourceDocuments: v.optional(v.array(v.string())),
     model: v.string(),
     knowledgeVersion: v.optional(v.string()),
     ttlMs: v.optional(v.number()),
@@ -49,6 +50,16 @@ export const recordSemanticCacheEntry = internalMutation({
     const ttl = args.ttlMs ?? SemanticCacheLogic.DEFAULT_TTL_MS;
     const normalized = SemanticCacheLogic.normalizeQuery(args.canonicalQuery);
     const queryHash = SemanticCacheLogic.hashQuery(normalized);
+    const resolvedSourceDocs = Array.from(
+      new Set(
+        (args.sourceDocuments && args.sourceDocuments.length > 0
+          ? args.sourceDocuments
+          : args.evidenceReferences
+        )
+          .map((d) => d.trim())
+          .filter(Boolean),
+      ),
+    );
 
     const existing = await ctx.db
       .query("semanticAnswerCache")
@@ -61,6 +72,7 @@ export const recordSemanticCacheEntry = internalMutation({
       await ctx.db.patch(existing._id, {
         response: args.response,
         evidenceIds: args.evidenceReferences,
+        sourceDocuments: resolvedSourceDocs,
         model: args.model,
         knowledgeVersion: args.knowledgeVersion ?? "1",
         lastAccessedAt: now,
@@ -75,7 +87,7 @@ export const recordSemanticCacheEntry = internalMutation({
       queryHash,
       response: args.response,
       evidenceIds: args.evidenceReferences,
-      sourceDocuments: [],
+      sourceDocuments: resolvedSourceDocs,
       model: args.model,
       knowledgeVersion: args.knowledgeVersion ?? "1",
       hitCount: 0,
@@ -98,6 +110,47 @@ export const recordCacheHit = internalMutation({
         lastAccessedAt: Date.now(),
       });
     }
+  },
+});
+
+export const invalidateByDocument = internalMutation({
+  args: {
+    organizationId: v.string(),
+    documentKey: v.string(),
+  },
+  handler: async (ctx, args) => {
+    const target = args.documentKey.trim().toLowerCase();
+    if (!target) {
+      return { deletedCount: 0, retainedCount: 0 };
+    }
+
+    const records = await ctx.db
+      .query("semanticAnswerCache")
+      .withIndex("by_org_and_expires", (q) => q.eq("organizationId", args.organizationId))
+      .collect();
+
+    let deletedCount = 0;
+    let retainedCount = 0;
+
+    for (const record of records) {
+      const refs = [...(record.sourceDocuments ?? []), ...(record.evidenceIds ?? [])];
+      // Safety net: legacy rows with no tracked references are evicted so stale
+      // answers are never served after a document update/deletion.
+      const isUntrackedLegacy = refs.length === 0;
+      const matchesDoc = refs.some((ref) => {
+        const lower = ref.toLowerCase();
+        return lower === target || lower.includes(target);
+      });
+
+      if (isUntrackedLegacy || matchesDoc) {
+        await ctx.db.delete(record._id);
+        deletedCount++;
+      } else {
+        retainedCount++;
+      }
+    }
+
+    return { deletedCount, retainedCount };
   },
 });
 
