@@ -169,8 +169,51 @@ http.route({
             },
           );
         } else if (fnName === "escalateConversation") {
-          result =
-            "The conversation has been escalated to human support specialists.";
+          const monitorObj = (callObj.monitor ?? {}) as Record<string, unknown>;
+          const controlUrl =
+            typeof monitorObj.controlUrl === "string"
+              ? monitorObj.controlUrl
+              : undefined;
+          const listenUrl =
+            typeof monitorObj.listenUrl === "string"
+              ? monitorObj.listenUrl
+              : undefined;
+          const vapiCallId =
+            typeof callObj.id === "string" ? callObj.id : undefined;
+          const reason =
+            typeof fnArgs.reason === "string"
+              ? fnArgs.reason.slice(0, 500)
+              : undefined;
+
+          if (
+            organizationId &&
+            conversationId &&
+            isSafeOrganizationId(organizationId) &&
+            looksLikeConvexId(conversationId)
+          ) {
+            try {
+              await ctx.runMutation(
+                internal.system.vapiWebhook.escalateVoiceCall,
+                {
+                  organizationId,
+                  conversationId: conversationId as Id<"conversations">,
+                  vapiCallId,
+                  controlUrl,
+                  listenUrl,
+                  reason,
+                },
+              );
+              result =
+                "The conversation has been escalated and added to the live human support queue. A human specialist has been alerted right now and can take over this call.";
+            } catch (err) {
+              console.error("[VapiWebhook] Error escalating voice call:", err);
+              result =
+                "I have flagged your request for a human specialist. Please stay on the line.";
+            }
+          } else {
+            result =
+              "The conversation has been escalated to human support specialists.";
+          }
         } else if (fnName === "resolveConversation") {
           result = "The conversation has been marked as resolved.";
         } else {
@@ -200,6 +243,15 @@ http.route({
       const organizationId = varValues.organizationId as string | undefined;
       const vapiCallId = callObj.id as string | undefined;
       const vapiStatus = message.status as string | undefined;
+      const monitorObj = (callObj.monitor ?? {}) as Record<string, unknown>;
+      const controlUrl =
+        typeof monitorObj.controlUrl === "string"
+          ? monitorObj.controlUrl
+          : undefined;
+      const listenUrl =
+        typeof monitorObj.listenUrl === "string"
+          ? monitorObj.listenUrl
+          : undefined;
 
       if (
         conversationId &&
@@ -238,6 +290,8 @@ http.route({
                 vapiCallId,
                 status: mappedStatus,
                 durationSeconds: message.durationSeconds as number | undefined,
+                ...(controlUrl ? { controlUrl } : {}),
+                ...(listenUrl ? { listenUrl } : {}),
               },
             );
           } catch (err) {

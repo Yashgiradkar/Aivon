@@ -7,7 +7,7 @@ import { api } from "@workspace/backend/_generated/api";
 import { Id } from "@workspace/backend/_generated/dataModel";
 import { Button } from "@workspace/ui/components/button";
 import { useAction, useMutation, useQuery } from "convex/react";
-import { MoreHorizontalIcon, Wand2Icon } from "lucide-react";
+import { MoreHorizontalIcon, PhoneCallIcon, Wand2Icon } from "lucide-react";
 import {
   AIConversation,
   AIConversationContent,
@@ -150,6 +150,28 @@ export const ConversationIdView = ({
     }
   };
 
+  const [isInitiatingCall, setIsInitiatingCall] = useState(false);
+  const initiateCallFromChat = useMutation(api.private.queue.initiateCallFromChat);
+  const handleInitiateCall = async () => {
+    if (!conversation) {
+      return;
+    }
+
+    setIsInitiatingCall(true);
+    try {
+      await initiateCallFromChat({ conversationId });
+      toast.success("Voice call invite sent. The customer can click Connect Call now.");
+    } catch (error) {
+      const msg =
+        (error as { data?: { message?: string }; message?: string })?.data?.message ||
+        "Failed to send voice call invite";
+      toast.error(msg);
+      console.error(error);
+    } finally {
+      setIsInitiatingCall(false);
+    }
+  };
+
   if (conversation === undefined || messages.status === "LoadingFirstPage") {
     return <ConversationIdViewLoading />
   }
@@ -173,11 +195,27 @@ export const ConversationIdView = ({
           )}
         </div>
         {!!conversation && (
-          <ConversationStatusButton
-            onClick={handleToggleStatus}
-            status={conversation.status}
-            disabled={isUpdatingStatus}
-          />
+          <div className="flex items-center gap-2">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="h-8 gap-1.5 border-emerald-500/30 text-emerald-700 hover:bg-emerald-500/10 hover:text-emerald-800 dark:text-emerald-300"
+              onClick={handleInitiateCall}
+              disabled={isInitiatingCall || conversation.status === "resolved"}
+              title="Send a voice call invite to this customer"
+            >
+              <PhoneCallIcon className="size-3.5" />
+              <span className="hidden sm:inline">
+                {isInitiatingCall ? "Calling..." : "Call"}
+              </span>
+            </Button>
+            <ConversationStatusButton
+              onClick={handleToggleStatus}
+              status={conversation.status}
+              disabled={isUpdatingStatus}
+            />
+          </div>
         )}
       </header>
 

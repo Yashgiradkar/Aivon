@@ -62,6 +62,110 @@ export const getAvailability = query({
 // ---------------------------------------------------------------------------
 // Join the support queue
 // ---------------------------------------------------------------------------
+function normalizeQueuePhone(rawPhone?: string): string | undefined {
+  if (!rawPhone) return undefined;
+  const trimmed = rawPhone.trim();
+  if (!trimmed) return undefined;
+  const hasPlus = trimmed.startsWith("+");
+  const digits = trimmed.replace(/\D/g, "");
+  if (digits.length < 7 || digits.length > 15) return undefined;
+  return hasPlus ? `+${digits}` : digits;
+}
+
+function isActiveQueueStatus(status: string): boolean {
+  return (
+    status === "waiting" ||
+    status === "offered" ||
+    status === "accepted" ||
+    status === "connecting" ||
+    status === "connected"
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Customer: Check if session is expired or already has an active queue entry
+// (deduplicated by conversationId, contactSessionId, or normalized phone)
+// ---------------------------------------------------------------------------
+export const getActiveEntry = query({
+  args: {
+    contactSessionId: v.id("contactSessions"),
+    organizationId: v.string(),
+  },
+  handler: async (ctx, args) => {
+    const contactSession = await ctx.db.get(args.contactSessionId);
+    if (
+      !contactSession ||
+      contactSession.expiresAt < Date.now() ||
+      contactSession.organizationId !== args.organizationId
+    ) {
+      return {
+        sessionExpired: true,
+        hasPhone: false,
+        entry: null,
+      };
+    }
+
+    const sessionEntries = await ctx.db
+      .query("supportQueue")
+      .withIndex("by_contact_session_id", (q) =>
+        q.eq("contactSessionId", args.contactSessionId),
+      )
+      .order("desc")
+      .collect();
+
+    const activeBySession = sessionEntries.find(
+      (e) =>
+        e.organizationId === contactSession.organizationId &&
+        isActiveQueueStatus(e.status),
+    );
+    if (activeBySession) {
+      return {
+        sessionExpired: false,
+        hasPhone: Boolean(contactSession.phone),
+        entry: activeBySession,
+      };
+    }
+
+    const sessionPhone = normalizeQueuePhone(contactSession.phone);
+    if (sessionPhone) {
+      const activeStatuses: Array<
+        "waiting" | "offered" | "accepted" | "connecting" | "connected"
+      > = ["waiting", "offered", "accepted", "connecting", "connected"];
+
+      const candidates = await Promise.all(
+        activeStatuses.map((status) =>
+          ctx.db
+            .query("supportQueue")
+            .withIndex("by_organization_id_and_status", (q) =>
+              q
+                .eq("organizationId", contactSession.organizationId)
+                .eq("status", status),
+            )
+            .collect(),
+        ),
+      );
+
+      const activeByPhone = candidates
+        .flat()
+        .find((e) => normalizeQueuePhone(e.customerPhone ?? e.callbackPhoneNumber) === sessionPhone);
+
+      if (activeByPhone) {
+        return {
+          sessionExpired: false,
+          hasPhone: true,
+          entry: activeByPhone,
+        };
+      }
+    }
+
+    return {
+      sessionExpired: false,
+      hasPhone: Boolean(sessionPhone),
+      entry: null,
+    };
+  },
+});
+
 export const join = mutation({
   args: {
     conversationId: v.id("conversations"),
@@ -72,7 +176,8 @@ export const join = mutation({
     if (!contactSession || contactSession.expiresAt < Date.now()) {
       throw new ConvexError({
         code: "UNAUTHORIZED",
-        message: "Invalid session",
+        message:
+          "Your 24-hour session has expired. Please enter your phone details again to continue.",
       });
     }
 
@@ -93,25 +198,63 @@ export const join = mutation({
       });
     }
 
-    // Check if an active queue entry already exists for this conversation
-    const existing = await ctx.db
+    // 1. Reuse active entry for this conversation
+    const existingByConversation = await ctx.db
       .query("supportQueue")
       .withIndex("by_conversation_id", (q) =>
         q.eq("conversationId", args.conversationId),
       )
-      .filter((q) =>
-        q.or(
-          q.eq(q.field("status"), "waiting"),
-          q.eq(q.field("status"), "offered"),
-          q.eq(q.field("status"), "accepted"),
-          q.eq(q.field("status"), "connecting"),
-          q.eq(q.field("status"), "connected"),
-        ),
-      )
-      .first();
+      .collect();
+    const activeConv = existingByConversation.find((e) =>
+      isActiveQueueStatus(e.status),
+    );
+    if (activeConv) {
+      return activeConv._id;
+    }
 
-    if (existing) {
-      return existing._id;
+    // 2. Reuse active entry for this contact session (prevents queue count inflation)
+    const existingBySession = await ctx.db
+      .query("supportQueue")
+      .withIndex("by_contact_session_id", (q) =>
+        q.eq("contactSessionId", args.contactSessionId),
+      )
+      .collect();
+    const activeSession = existingBySession.find(
+      (e) =>
+        e.organizationId === conversation.organizationId &&
+        isActiveQueueStatus(e.status),
+    );
+    if (activeSession) {
+      return activeSession._id;
+    }
+
+    // 3. Reuse active entry matching the same phone number in this organization
+    const sessionPhone = normalizeQueuePhone(contactSession.phone);
+    if (sessionPhone) {
+      const activeStatuses: Array<
+        "waiting" | "offered" | "accepted" | "connecting" | "connected"
+      > = ["waiting", "offered", "accepted", "connecting", "connected"];
+
+      const candidates = await Promise.all(
+        activeStatuses.map((status) =>
+          ctx.db
+            .query("supportQueue")
+            .withIndex("by_organization_id_and_status", (q) =>
+              q
+                .eq("organizationId", conversation.organizationId)
+                .eq("status", status),
+            )
+            .collect(),
+        ),
+      );
+
+      const activeByPhone = candidates
+        .flat()
+        .find((e) => normalizeQueuePhone(e.customerPhone ?? e.callbackPhoneNumber) === sessionPhone);
+
+      if (activeByPhone) {
+        return activeByPhone._id;
+      }
     }
 
     // Mark conversation escalated
@@ -138,6 +281,7 @@ export const join = mutation({
       contactSessionId: args.contactSessionId,
       customerName: contactSession.name,
       customerEmail: contactSession.email,
+      ...(sessionPhone ? { customerPhone: sessionPhone } : {}),
       status: "waiting",
       priority: "normal",
       position,
@@ -394,6 +538,195 @@ export const updateCallStatus = mutation({
       code: "UNAUTHORIZED",
       message: "Call status is managed by the server",
     });
+  },
+});
+
+// ---------------------------------------------------------------------------
+// Customer: Register a real Vapi web call ID right after vapi.start()
+// so the admin dashboard has immediate live call controls before webhooks arrive.
+// ---------------------------------------------------------------------------
+export const registerVoiceCall = mutation({
+  args: {
+    conversationId: v.id("conversations"),
+    contactSessionId: v.id("contactSessions"),
+    vapiCallId: v.string(),
+  },
+  handler: async (ctx, args) => {
+    const contactSession = await ctx.db.get(args.contactSessionId);
+    if (!contactSession || contactSession.expiresAt < Date.now()) {
+      throw new ConvexError({
+        code: "UNAUTHORIZED",
+        message: "Invalid session",
+      });
+    }
+
+    const conversation = await ctx.db.get(args.conversationId);
+    if (
+      !conversation ||
+      conversation.contactSessionId !== contactSession._id ||
+      conversation.organizationId !== contactSession.organizationId
+    ) {
+      throw new ConvexError({
+        code: "UNAUTHORIZED",
+        message: "Incorrect session",
+      });
+    }
+
+    const trimmedCallId = args.vapiCallId.trim();
+    if (!trimmedCallId || trimmedCallId.length > 128) {
+      throw new ConvexError({
+        code: "BAD_REQUEST",
+        message: "Invalid voice call ID",
+      });
+    }
+
+    const existing = await ctx.db
+      .query("supportCalls")
+      .withIndex("by_vapi_call_id", (q) => q.eq("vapiCallId", trimmedCallId))
+      .first();
+
+    if (existing) {
+      if (existing.conversationId !== conversation._id) {
+        throw new ConvexError({
+          code: "UNAUTHORIZED",
+          message: "Voice call belongs to another conversation",
+        });
+      }
+      return existing._id;
+    }
+
+    const now = Date.now();
+    return await ctx.db.insert("supportCalls", {
+      organizationId: conversation.organizationId,
+      conversationId: conversation._id,
+      contactSessionId: contactSession._id,
+      agentId: "AI Voice Assistant",
+      vapiCallId: trimmedCallId,
+      status: "in_progress",
+      startedAt: now,
+      connectedAt: now,
+      handoffState: "ai",
+      assistantMuted: false,
+    });
+  },
+});
+
+// ---------------------------------------------------------------------------
+// Customer: Report when the widget's Vapi voice call disconnects/ends so the
+// admin dashboard immediately transitions from Live to Call Ended + Summary
+// even if the Vapi webhook is delayed or unreachable in local development.
+// ---------------------------------------------------------------------------
+export const completeVoiceCall = mutation({
+  args: {
+    conversationId: v.id("conversations"),
+    contactSessionId: v.id("contactSessions"),
+    vapiCallId: v.optional(v.string()),
+    durationSeconds: v.optional(v.number()),
+    transcriptMessages: v.optional(
+      v.array(
+        v.object({
+          role: v.union(v.literal("user"), v.literal("assistant")),
+          text: v.string(),
+        }),
+      ),
+    ),
+    endReason: v.optional(v.string()),
+  },
+  handler: async (ctx, args) => {
+    const contactSession = await ctx.db.get(args.contactSessionId);
+    if (!contactSession || contactSession.expiresAt < Date.now()) {
+      return null;
+    }
+
+    const conversation = await ctx.db.get(args.conversationId);
+    if (
+      !conversation ||
+      conversation.contactSessionId !== contactSession._id ||
+      conversation.organizationId !== contactSession.organizationId
+    ) {
+      return null;
+    }
+
+    const trimmedCallId = args.vapiCallId?.trim();
+    let targetCall = trimmedCallId
+      ? await ctx.db
+          .query("supportCalls")
+          .withIndex("by_vapi_call_id", (q) => q.eq("vapiCallId", trimmedCallId))
+          .first()
+      : null;
+
+    if (!targetCall || targetCall.conversationId !== conversation._id) {
+      const convCalls = await ctx.db
+        .query("supportCalls")
+        .withIndex("by_conversation_id", (q) =>
+          q.eq("conversationId", conversation._id),
+        )
+        .order("desc")
+        .collect();
+      targetCall =
+        convCalls.find(
+          (c) =>
+            c.contactSessionId === contactSession._id &&
+            Boolean(c.vapiCallId) &&
+            (c.status === "in_progress" ||
+              c.status === "ringing" ||
+              c.status === "initiating"),
+        ) ?? null;
+    }
+
+    if (!targetCall) {
+      return null;
+    }
+
+    const now = Date.now();
+    const startRef = targetCall.connectedAt ?? targetCall.startedAt;
+    const computedDuration =
+      args.durationSeconds !== undefined &&
+      Number.isFinite(args.durationSeconds) &&
+      args.durationSeconds >= 0
+        ? Math.round(args.durationSeconds)
+        : Math.max(0, Math.round((now - startRef) / 1000));
+
+    const validTranscript = (args.transcriptMessages ?? [])
+      .map((m) => ({ role: m.role, text: m.text.trim() }))
+      .filter((m) => m.text.length > 0)
+      .slice(-8);
+
+    const formattedTranscript =
+      validTranscript.length > 0
+        ? validTranscript
+            .map(
+              (m) =>
+                `${m.role === "assistant" ? "AI" : "Customer"}: ${m.text.slice(0, 140)}`,
+            )
+            .join(" | ")
+            .slice(0, 800)
+        : undefined;
+
+    const reasonText = args.endReason?.trim();
+    const fallbackSummary =
+      reasonText === "customer-ended-call" || !reasonText
+        ? "Call ended by customer."
+        : `Call ended (${reasonText.slice(0, 80)}).`;
+
+    const nextSummary =
+      targetCall.transcriptSummary &&
+      targetCall.transcriptSummary.length >= (formattedTranscript?.length ?? 0)
+        ? targetCall.transcriptSummary
+        : (formattedTranscript ?? targetCall.transcriptSummary ?? fallbackSummary);
+
+    await ctx.db.patch(targetCall._id, {
+      status: "ended",
+      endedAt: targetCall.endedAt ?? now,
+      durationSeconds:
+        targetCall.status === "ended" && (targetCall.durationSeconds ?? 0) > 0
+          ? targetCall.durationSeconds
+          : computedDuration,
+      assistantMuted: false,
+      transcriptSummary: nextSummary,
+    });
+
+    return targetCall._id;
   },
 });
 

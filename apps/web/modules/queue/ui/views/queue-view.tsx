@@ -1,7 +1,8 @@
 "use client";
 
-import { useMutation, useQuery } from "convex/react";
+import { useAction, useMutation, useQuery } from "convex/react";
 import { api } from "@workspace/backend/_generated/api";
+import { Id } from "@workspace/backend/_generated/dataModel";
 import { Button } from "@workspace/ui/components/button";
 import {
   Card,
@@ -24,15 +25,19 @@ import {
 import { formatDistanceToNow } from "date-fns";
 import { toast } from "sonner";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@workspace/ui/components/select";
 import { Skeleton } from "@workspace/ui/components/skeleton";
 import { TechLoader } from "@/components/tech-loader";
 
 export const QueueView = () => {
+  const router = useRouter();
   const queueEntries = useQuery(api.private.queue.getQueueList, { status: "all" });
   const agentPresence = useQuery(api.private.queue.getAgentPresence);
   const setPresence = useMutation(api.private.queue.setAgentPresence);
   const acceptEntry = useMutation(api.private.queue.acceptQueueEntry);
+  const attendEntry = useMutation(api.private.queue.attendQueueEntry);
+  const controlLiveCall = useAction(api.private.vapi.controlLiveCall);
   const completeEntry = useMutation(api.private.queue.completeQueueEntry);
 
   const currentStatus = agentPresence?.status || "offline";
@@ -47,17 +52,38 @@ export const QueueView = () => {
     }
   };
 
-  const handleAccept = async (queueEntryId: any) => {
+  const handleAccept = async (queueEntryId: Id<"supportQueue">) => {
     try {
       await acceptEntry({ queueEntryId });
-      toast.success("Customer accepted! Call initiated.");
+      toast.success("Customer accepted! Ready to attend call.");
     } catch (err) {
       console.error(err);
       toast.error("Failed to accept customer");
     }
   };
 
-  const handleComplete = async (queueEntryId: any) => {
+  const handleAttend = async (queueEntryId: Id<"supportQueue">) => {
+    try {
+      const result = await attendEntry({ queueEntryId });
+      if (result.liveCallId) {
+        await controlLiveCall({
+          callId: result.liveCallId,
+          command: "mute_assistant",
+        }).catch(() => {
+          // Non-fatal: operator can still mute/speak/transfer on the call panel
+        });
+        toast.success("AI muted — live voice takeover ready!");
+      } else {
+        toast.success("Call attended! Opening customer conversation.");
+      }
+      router.push(`/conversations/${result.conversationId}`);
+    } catch (err) {
+      console.error(err);
+      toast.error("Failed to attend call");
+    }
+  };
+
+  const handleComplete = async (queueEntryId: Id<"supportQueue">) => {
     try {
       await completeEntry({ queueEntryId });
       toast.success("Call completed! Marked available for next customer.");
@@ -192,7 +218,7 @@ export const QueueView = () => {
                         {entry.aiSummary}
                       </div>
                     )}
-                    <div className="flex items-center justify-between pt-1">
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                       <Link
                         href={`/conversations/${entry.conversationId}`}
                         className="text-xs text-primary hover:underline flex items-center gap-1"
@@ -200,15 +226,27 @@ export const QueueView = () => {
                         <MessageSquareIcon className="h-3.5 w-3.5" />
                         Open Conversation
                       </Link>
-                      <Button
-                        size="sm"
-                        variant="destructive"
-                        className="h-8 text-xs gap-1"
-                        onClick={() => handleComplete(entry._id)}
-                      >
-                        <CheckCircle2Icon className="h-3.5 w-3.5" />
-                        Complete Call
-                      </Button>
+                      <div className="flex items-center gap-2">
+                        {entry.status !== "connected" && (
+                          <Button
+                            size="sm"
+                            className="h-8 text-xs gap-1 bg-green-600 text-white hover:bg-green-700"
+                            onClick={() => handleAttend(entry._id)}
+                          >
+                            <PhoneCallIcon className="h-3.5 w-3.5" />
+                            Attend Call
+                          </Button>
+                        )}
+                        <Button
+                          size="sm"
+                          variant="destructive"
+                          className="h-8 text-xs gap-1"
+                          onClick={() => handleComplete(entry._id)}
+                        >
+                          <CheckCircle2Icon className="h-3.5 w-3.5" />
+                          Complete Call
+                        </Button>
+                      </div>
                     </div>
                   </CardContent>
                 </Card>

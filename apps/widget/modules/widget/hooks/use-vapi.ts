@@ -3,7 +3,7 @@
 import Vapi from "@vapi-ai/web";
 import { useAtomValue } from "jotai";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useAction, useQuery } from "convex/react";
+import { useAction, useMutation, useQuery } from "convex/react";
 import { api } from "@workspace/backend/_generated/api";
 import {
   contactSessionIdAtomFamily,
@@ -78,6 +78,8 @@ export const useVapi = (): UseVapiReturn => {
     api.public.voiceSettings.getVoiceConfig,
     organizationId ? { organizationId } : "skip"
   );
+  const registerVoiceCall = useMutation(api.public.queue.registerVoiceCall);
+  const completeVoiceCall = useMutation(api.public.queue.completeVoiceCall);
 
   // Singleton Vapi instance — stored in ref to avoid stale closure issues
   const vapiRef = useRef<Vapi | null>(null);
@@ -86,6 +88,44 @@ export const useVapi = (): UseVapiReturn => {
   const endedErrorReasonRef = useRef<string | null>(null);
   // Track current turn ID so stale speech-start events cannot revive ended turns
   const currentTurnIdRef = useRef<number>(0);
+  // Track active Vapi call metadata so widget disconnects immediately sync to admin dashboard
+  const activeVapiCallIdRef = useRef<string | null>(null);
+  const callStartedAtRef = useRef<number | null>(null);
+  const hasReportedEndRef = useRef<boolean>(false);
+  const conversationIdRef = useRef(conversationId);
+  const contactSessionIdRef = useRef(contactSessionId);
+  const completeVoiceCallRef = useRef(completeVoiceCall);
+  conversationIdRef.current = conversationId;
+  contactSessionIdRef.current = contactSessionId;
+  completeVoiceCallRef.current = completeVoiceCall;
+
+  const reportCallEnded = useCallback((endReason?: string) => {
+    const convId = conversationIdRef.current;
+    const sessId = contactSessionIdRef.current;
+    const vapiCallId = activeVapiCallIdRef.current;
+    if (!convId || !sessId || !vapiCallId || hasReportedEndRef.current) {
+      return;
+    }
+    hasReportedEndRef.current = true;
+    const startedAt = callStartedAtRef.current;
+    const durationSeconds = startedAt
+      ? Math.max(0, Math.round((Date.now() - startedAt) / 1000))
+      : undefined;
+    const transcriptMessages = transcriptRef.current.slice(-20);
+
+    void completeVoiceCallRef
+      .current({
+        conversationId: convId,
+        contactSessionId: sessId,
+        vapiCallId,
+        ...(durationSeconds !== undefined ? { durationSeconds } : {}),
+        ...(transcriptMessages.length > 0 ? { transcriptMessages } : {}),
+        ...(endReason ? { endReason } : {}),
+      })
+      .catch((err) => {
+        console.warn("[Vapi] Failed to sync call end to backend:", err);
+      });
+  }, []);
 
   const [callState, setCallState] = useState<VoiceCallState>("idle");
   const [isMuted, setIsMuted] = useState(false);
@@ -152,6 +192,9 @@ export const useVapi = (): UseVapiReturn => {
     vapi.on("call-end", () => {
       isStartingRef.current = false;
       currentTurnIdRef.current = 0; // reset turn tracking
+      reportCallEnded(endedErrorReasonRef.current ?? "customer-ended-call");
+      activeVapiCallIdRef.current = null;
+      callStartedAtRef.current = null;
       setCallState((prev) =>
         prev === "error" || endedErrorReasonRef.current ? "error" : "ended"
       );
@@ -207,6 +250,7 @@ export const useVapi = (): UseVapiReturn => {
       if (message.type === "status-update" && message.status === "ended") {
         const endedReason =
           typeof message.endedReason === "string" ? message.endedReason : "";
+        reportCallEnded(endedReason || "customer-ended-call");
         const normalEndReasons = new Set([
           "customer-ended-call",
           "assistant-ended-call",
@@ -326,10 +370,11 @@ export const useVapi = (): UseVapiReturn => {
 
     // Cleanup on unmount
     return () => {
+      reportCallEnded("customer-ended-call");
       vapi.stop();
       vapiRef.current = null;
     };
-  }, [effectiveApiKey]); // reinitialize if key changes
+  }, [effectiveApiKey, reportCallEnded]); // reinitialize if key changes
 
   // ---------------------------------------------------------------------------
   // Build AssistantOverrides from org voiceConfig
@@ -528,7 +573,22 @@ export const useVapi = (): UseVapiReturn => {
 
     try {
       const assistantOverrides = buildAssistantOverrides();
-      await vapi.start(assistantId, assistantOverrides ?? undefined);
+      const startedCall = await vapi.start(
+        assistantId,
+        assistantOverrides ?? undefined
+      );
+      if (startedCall?.id && conversationId && contactSessionId) {
+        activeVapiCallIdRef.current = startedCall.id;
+        callStartedAtRef.current = Date.now();
+        hasReportedEndRef.current = false;
+        void registerVoiceCall({
+          conversationId,
+          contactSessionId,
+          vapiCallId: startedCall.id,
+        }).catch((err) => {
+          console.warn("[Vapi] Failed to register live call ID:", err);
+        });
+      }
     } catch (err) {
       isStartingRef.current = false;
       const message =
@@ -548,6 +608,7 @@ export const useVapi = (): UseVapiReturn => {
     organizationId,
     effectiveApiKey,
     buildAssistantOverrides,
+    registerVoiceCall,
   ]);
 
   // ---------------------------------------------------------------------------
@@ -579,8 +640,13 @@ export const useVapi = (): UseVapiReturn => {
       })();
     }
 
+    // Immediately notify backend so admin dashboard transitions to Call Ended + Summary
+    reportCallEnded("customer-ended-call");
+    activeVapiCallIdRef.current = null;
+    callStartedAtRef.current = null;
+
     vapi.stop();
-  }, [conversationId, contactSessionId]);
+  }, [reportCallEnded]);
 
   // ---------------------------------------------------------------------------
   // Toggle mute

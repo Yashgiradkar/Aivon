@@ -1,5 +1,5 @@
 import { ConvexError, v } from "convex/values";
-import { internalAction, internalMutation } from "../_generated/server";
+import { internalAction, internalMutation, internalQuery } from "../_generated/server";
 import { internal, components } from "../_generated/api";
 import { saveMessage } from "@convex-dev/agent";
 import {
@@ -380,6 +380,8 @@ export const upsertVoiceCallStatus = internalMutation({
       v.literal("failed"),
     ),
     durationSeconds: v.optional(v.number()),
+    controlUrl: v.optional(v.string()),
+    listenUrl: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
     const conversation = await ctx.db.get(args.conversationId);
@@ -395,6 +397,8 @@ export const upsertVoiceCallStatus = internalMutation({
       const isTerminal = args.status === "ended" || args.status === "failed";
       await ctx.db.patch(existingCall._id, {
         status: args.status,
+        ...(args.controlUrl ? { controlUrl: args.controlUrl } : {}),
+        ...(args.listenUrl ? { listenUrl: args.listenUrl } : {}),
         ...(args.status === "in_progress" && !existingCall.connectedAt
           ? { connectedAt: now }
           : {}),
@@ -424,9 +428,205 @@ export const upsertVoiceCallStatus = internalMutation({
       vapiCallId: args.vapiCallId,
       status: args.status,
       startedAt: now,
+      handoffState: "ai",
+      assistantMuted: false,
+      ...(args.controlUrl ? { controlUrl: args.controlUrl } : {}),
+      ...(args.listenUrl ? { listenUrl: args.listenUrl } : {}),
       ...(args.status === "in_progress" ? { connectedAt: now } : {}),
       ...(args.status === "ended" || args.status === "failed"
         ? { endedAt: now, durationSeconds: args.durationSeconds ?? 0 }
+        : {}),
+    });
+  },
+});
+
+export const getCallForControl = internalQuery({
+  args: { callId: v.id("supportCalls") },
+  handler: async (ctx, args) => ctx.db.get(args.callId),
+});
+
+// ---------------------------------------------------------------------------
+// Internal mutation: escalate a live Vapi voice call into supportQueue and
+// link the active supportCalls record so operators get instant takeover UI.
+// ---------------------------------------------------------------------------
+export const escalateVoiceCall = internalMutation({
+  args: {
+    organizationId: v.string(),
+    conversationId: v.id("conversations"),
+    vapiCallId: v.optional(v.string()),
+    controlUrl: v.optional(v.string()),
+    listenUrl: v.optional(v.string()),
+    reason: v.optional(v.string()),
+  },
+  handler: async (ctx, args) => {
+    const conversation = await ctx.db.get(args.conversationId);
+    if (!conversation || conversation.organizationId !== args.organizationId) {
+      return { escalated: false, reason: "Conversation mismatch" };
+    }
+
+    const contactSession = await ctx.db.get(conversation.contactSessionId);
+    if (!contactSession) {
+      return { escalated: false, reason: "Contact session not found" };
+    }
+
+    const now = Date.now();
+    await ctx.db.patch(conversation._id, {
+      status: "escalated",
+      lastMessageText: args.reason
+        ? `[Voice Escalation] ${args.reason.slice(0, 200)}`
+        : "[Voice Escalation] Customer requested a human specialist.",
+      lastMessageRole: "assistant",
+      lastMessageAt: now,
+    });
+
+    // Reuse existing active queue entry for this conversation or session
+    const byConversation = await ctx.db
+      .query("supportQueue")
+      .withIndex("by_conversation_id", (q) =>
+        q.eq("conversationId", conversation._id),
+      )
+      .collect();
+    const isActive = (s: string) =>
+      s === "waiting" ||
+      s === "offered" ||
+      s === "accepted" ||
+      s === "connecting" ||
+      s === "connected";
+
+    let queueEntryId = byConversation.find((e) => isActive(e.status))?._id;
+    let position = 1;
+
+    if (!queueEntryId) {
+      const waitingEntries = await ctx.db
+        .query("supportQueue")
+        .withIndex("by_organization_id_and_status", (q) =>
+          q.eq("organizationId", args.organizationId).eq("status", "waiting"),
+        )
+        .collect();
+      position = waitingEntries.length + 1;
+
+      queueEntryId = await ctx.db.insert("supportQueue", {
+        organizationId: args.organizationId,
+        conversationId: conversation._id,
+        contactSessionId: contactSession._id,
+        customerName: contactSession.name,
+        customerEmail: contactSession.email,
+        ...(contactSession.phone ? { customerPhone: contactSession.phone } : {}),
+        status: "waiting",
+        priority: "urgent",
+        position,
+        joinedAt: now,
+        estimatedWaitSeconds: position * 180,
+        lastSeenAt: now,
+        isCallback: false,
+        ...(args.reason ? { aiSummary: args.reason.slice(0, 500) } : {}),
+      });
+
+      await ctx.scheduler.runAfter(0, internal.system.queue.generateSummary, {
+        queueEntryId,
+        conversationId: conversation._id,
+      });
+      await ctx.scheduler.runAfter(0, internal.system.queue.matchAndAssign, {
+        organizationId: args.organizationId,
+      });
+    }
+
+    // Link or create the live supportCalls record with controlUrl/listenUrl
+    const existingCall = args.vapiCallId
+      ? await ctx.db
+          .query("supportCalls")
+          .withIndex("by_vapi_call_id", (q) =>
+            q.eq("vapiCallId", args.vapiCallId),
+          )
+          .first()
+      : null;
+
+    if (existingCall && existingCall.conversationId === conversation._id) {
+      await ctx.db.patch(existingCall._id, {
+        queueEntryId,
+        status:
+          existingCall.status === "ended" || existingCall.status === "failed"
+            ? existingCall.status
+            : "in_progress",
+        ...(args.controlUrl ? { controlUrl: args.controlUrl } : {}),
+        ...(args.listenUrl ? { listenUrl: args.listenUrl } : {}),
+      });
+    } else if (args.vapiCallId) {
+      await ctx.db.insert("supportCalls", {
+        organizationId: args.organizationId,
+        queueEntryId,
+        conversationId: conversation._id,
+        contactSessionId: contactSession._id,
+        agentId: "AI Voice Assistant",
+        vapiCallId: args.vapiCallId,
+        status: "in_progress",
+        startedAt: now,
+        connectedAt: now,
+        handoffState: "ai",
+        assistantMuted: false,
+        ...(args.controlUrl ? { controlUrl: args.controlUrl } : {}),
+        ...(args.listenUrl ? { listenUrl: args.listenUrl } : {}),
+      });
+    }
+
+    return { escalated: true, queueEntryId, position };
+  },
+});
+
+export const patchCallControlState = internalMutation({
+  args: {
+    callId: v.id("supportCalls"),
+    controlUrl: v.optional(v.string()),
+    listenUrl: v.optional(v.string()),
+    assistantMuted: v.optional(v.boolean()),
+    handoffState: v.optional(
+      v.union(v.literal("ai"), v.literal("human_takeover")),
+    ),
+    status: v.optional(
+      v.union(
+        v.literal("initiating"),
+        v.literal("ringing"),
+        v.literal("in_progress"),
+        v.literal("ended"),
+        v.literal("failed"),
+      ),
+    ),
+    endedAt: v.optional(v.number()),
+    durationSeconds: v.optional(v.number()),
+    transcriptSummary: v.optional(v.string()),
+  },
+  handler: async (ctx, args) => {
+    const call = await ctx.db.get(args.callId);
+    if (!call) return;
+
+    const now = Date.now();
+    const isTerminal = args.status === "ended" || args.status === "failed";
+    const resolvedEndedAt = args.endedAt ?? now;
+    await ctx.db.patch(args.callId, {
+      ...(args.controlUrl ? { controlUrl: args.controlUrl } : {}),
+      ...(args.listenUrl ? { listenUrl: args.listenUrl } : {}),
+      ...(args.assistantMuted !== undefined
+        ? { assistantMuted: args.assistantMuted }
+        : {}),
+      ...(args.handoffState ? { handoffState: args.handoffState } : {}),
+      ...(args.status ? { status: args.status } : {}),
+      ...(args.transcriptSummary
+        ? { transcriptSummary: args.transcriptSummary }
+        : {}),
+      ...(isTerminal
+        ? {
+            endedAt: resolvedEndedAt,
+            durationSeconds:
+              args.durationSeconds ??
+              call.durationSeconds ??
+              Math.max(
+                0,
+                Math.round(
+                  (resolvedEndedAt - (call.connectedAt ?? call.startedAt)) /
+                    1000,
+                ),
+              ),
+          }
         : {}),
     });
   },

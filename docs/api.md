@@ -29,6 +29,11 @@ Requires a valid **`contactSessionId`** (a Convex document ID from the `contactS
 ### HTTP Webhook
 The `/clerk-webhook` endpoint requires a **Svix signature** in headers (`svix-id`, `svix-timestamp`, `svix-signature`). Signature verified against `CLERK_WEBHOOK_SECRET`.
 
+The `/vapi-webhook` endpoint requires `x-vapi-secret` matching `VAPI_WEBHOOK_SECRET` and handles `tool-calls`, `status-update` (mirroring live call status and `call.monitor.controlUrl` / `listenUrl` into `supportCalls`), and `end-of-call-report`.
+
+### Live Mid-Call Operator Control (`private.vapi.controlLiveCall` — action)
+Clerk-authenticated action verifying `supportCalls.organizationId === orgId`. Sends HTTPS `POST` commands exclusively to validated `*.vapi.ai` `controlUrl` endpoints (`mute_assistant`, `unmute_assistant`, `say`, `transfer` to an E.164 number, `end_call`). Raw `controlUrl` / `listenUrl` values are stripped from `private.queue.getCallLogs` and never sent to clients; the UI receives `canControlLiveCall: boolean`.
+
 ---
 
 ## Public Functions (Widget-Facing)

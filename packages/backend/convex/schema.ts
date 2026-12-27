@@ -72,6 +72,7 @@ export default defineSchema({
   contactSessions: defineTable({
     name: v.string(),
     email: v.string(),
+    phone: v.optional(v.string()),
     organizationId: v.string(),
     expiresAt: v.number(),
     metadata: v.optional(v.object({
@@ -91,6 +92,7 @@ export default defineSchema({
   })
   .index("by_organization_id", ["organizationId"])
   .index("by_organization_id_and_email", ["organizationId", "email"])
+  .index("by_organization_id_and_phone", ["organizationId", "phone"])
   .index("by_expires_at", ["expiresAt"]),
   supportQueue: defineTable({
     organizationId: v.string(),
@@ -98,6 +100,7 @@ export default defineSchema({
     contactSessionId: v.id("contactSessions"),
     customerName: v.string(),
     customerEmail: v.string(),
+    customerPhone: v.optional(v.string()),
     status: v.union(
       v.literal("waiting"),
       v.literal("offered"),
@@ -172,6 +175,13 @@ export default defineSchema({
     endedAt: v.optional(v.number()),
     durationSeconds: v.optional(v.number()),
     transcriptSummary: v.optional(v.string()),
+    // Vapi live call control / monitoring (server-side only; never returned to widget)
+    controlUrl: v.optional(v.string()),
+    listenUrl: v.optional(v.string()),
+    assistantMuted: v.optional(v.boolean()),
+    handoffState: v.optional(
+      v.union(v.literal("ai"), v.literal("human_takeover"))
+    ),
   })
     .index("by_organization_id", ["organizationId"])
     .index("by_queue_entry_id", ["queueEntryId"])

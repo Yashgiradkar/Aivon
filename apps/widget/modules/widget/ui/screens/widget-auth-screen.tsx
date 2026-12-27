@@ -15,15 +15,27 @@ import { useMutation } from "convex/react";
 import { api } from "@workspace/backend/_generated/api";
 import { Doc } from "@workspace/backend/_generated/dataModel";
 import { useAtomValue, useSetAtom } from "jotai";
-import { contactSessionIdAtomFamily, contactSessionTokenAtomFamily, organizationIdAtom, screenAtom } from "../../atoms/widget-atoms";
+import { contactSessionIdAtomFamily, contactSessionTokenAtomFamily, errorMessageAtom, organizationIdAtom, screenAtom } from "../../atoms/widget-atoms";
 
 const formSchema = z.object({
   name: z.string().min(1, "Name is required"),
   email: z.string().email("Invalid email address"),
+  phone: z
+    .string()
+    .trim()
+    .refine(
+      (val) => {
+        const digits = val.replace(/\D/g, "");
+        return digits.length >= 7 && digits.length <= 15;
+      },
+      { message: "Enter a valid phone number (7–15 digits)" }
+    ),
 });
 
 export const WidgetAuthScreen = () => {
   const setScreen = useSetAtom(screenAtom);
+  const errorMessage = useAtomValue(errorMessageAtom);
+  const setErrorMessage = useSetAtom(errorMessageAtom);
 
   const organizationId = useAtomValue(organizationIdAtom);
   const setContactSessionId = useSetAtom(
@@ -38,6 +50,7 @@ export const WidgetAuthScreen = () => {
     defaultValues: {
       name: "",
       email: "",
+      phone: "",
     },
   });
 
@@ -79,6 +92,7 @@ export const WidgetAuthScreen = () => {
       console.warn("Session token issue notice:", tokenErr);
     }
 
+    setErrorMessage(null);
     setContactSessionId(contactSessionId);
     setScreen("selection");
   };
@@ -100,6 +114,11 @@ export const WidgetAuthScreen = () => {
           className="flex flex-1 flex-col gap-y-4 p-4"
           onSubmit={form.handleSubmit(onSubmit)}
         >
+          {errorMessage && (
+            <div className="rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300">
+              {errorMessage}
+            </div>
+          )}
           <FormField
             control={form.control}
             name="name"
@@ -127,6 +146,23 @@ export const WidgetAuthScreen = () => {
                     className="h-10 bg-background"
                     placeholder="e.g. john.doe@example.com"
                     type="email"
+                    {...field}
+                  />
+                </FormControl>
+                <FormMessage />
+              </FormItem>
+            )}
+          />
+          <FormField
+            control={form.control}
+            name="phone"
+            render={({ field }) => (
+              <FormItem>
+                <FormControl>
+                  <Input
+                    className="h-10 bg-background"
+                    placeholder="e.g. +15551234567"
+                    type="tel"
                     {...field}
                   />
                 </FormControl>

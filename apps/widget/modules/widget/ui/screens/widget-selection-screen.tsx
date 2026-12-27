@@ -30,6 +30,12 @@ export const WidgetSelectionScreen = () => {
       ? { organizationId, contactSessionId }
       : "skip"
   );
+  const activeQueue = useQuery(
+    api.public.queue.getActiveEntry,
+    organizationId && contactSessionId
+      ? { organizationId, contactSessionId }
+      : "skip"
+  );
 
   const [isPending, setIsPending] = useState(false);
 
@@ -68,8 +74,19 @@ export const WidgetSelectionScreen = () => {
       return;
     }
 
-    if (!contactSessionId) {
+    if (!contactSessionId || activeQueue?.sessionExpired) {
+      setErrorMessage(
+        "Your 24-hour session has expired. Please enter your phone details again to continue."
+      );
       setScreen("auth");
+      return;
+    }
+
+    // Reuse existing active queue entry (by session or matching phone number)
+    // so clicking repeatedly never creates duplicates or increases queue number.
+    if (activeQueue?.entry) {
+      setConversationId(activeQueue.entry.conversationId);
+      setScreen("chat");
       return;
     }
 
@@ -87,6 +104,9 @@ export const WidgetSelectionScreen = () => {
       });
       setScreen("chat");
     } catch {
+      setErrorMessage(
+        "Your 24-hour session has expired. Please enter your phone details again to continue."
+      );
       setScreen("auth");
     } finally {
       setIsPending(false);
@@ -135,15 +155,21 @@ export const WidgetSelectionScreen = () => {
           <div className="flex items-center gap-x-3 text-left">
             <HeadsetIcon className="size-5 text-primary" />
             <div>
-              <p className="font-medium text-sm">Talk to a support specialist</p>
+              <p className="font-medium text-sm">
+                {activeQueue?.entry
+                  ? "Return to support queue"
+                  : "Talk to a support specialist"}
+              </p>
               <p className="text-xs text-muted-foreground">
-                {availability
-                  ? `${availability.availableAgentsCount} online • ${
-                      availability.canConnectImmediately
-                        ? "Connect immediately"
-                        : `~${Math.max(1, Math.ceil(availability.estimatedWaitSeconds / 60))} min wait`
-                    }`
-                  : "Connect with human team"}
+                {activeQueue?.entry
+                  ? `Already #${activeQueue.entry.position} in queue • Resume existing chat`
+                  : availability
+                    ? `${availability.availableAgentsCount} online • ${
+                        availability.canConnectImmediately
+                          ? "Connect immediately"
+                          : `~${Math.max(1, Math.ceil(availability.estimatedWaitSeconds / 60))} min wait`
+                      }`
+                    : "Connect with human team"}
               </p>
             </div>
           </div>

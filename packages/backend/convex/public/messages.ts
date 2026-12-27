@@ -146,8 +146,16 @@ export const create = action({
       });
     }
 
+    const isWaitingInQueue =
+      conversation.status === "escalated" && isSubscribed
+        ? await ctx.runQuery(internal.system.queue.isWaitingForHuman, {
+            conversationId: conversation._id,
+          })
+        : false;
+
     const shouldTriggerAgent =
-      conversation.status === "unresolved" && isSubscribed;
+      (conversation.status === "unresolved" || isWaitingInQueue) &&
+      isSubscribed;
 
     // Multi-stage input moderation: fail closed for critical content or when AI orchestration is inactive;
     // when AI orchestration is active, let it record a clean refusal response in the thread instead of failing silently.

@@ -55,10 +55,15 @@ export const WidgetCallLogs = ({ conversationId, contactSessionId }: WidgetCallL
                 <CheckCircle2Icon className="size-3 text-muted-foreground" />
                 Completed
               </span>
-            ) : call.status === "in_progress" ? (
+            ) : call.status === "in_progress" && call.vapiCallId ? (
               <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/10 px-2 py-0.5 text-[11px] font-medium text-emerald-500 border border-emerald-500/20">
                 <RadioIcon className="size-3 animate-pulse text-emerald-500" />
                 Live Call
+              </span>
+            ) : call.status === "in_progress" ? (
+              <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/10 px-2 py-0.5 text-[11px] font-medium text-amber-600 border border-amber-500/20">
+                <CheckCircle2Icon className="size-3 text-amber-600" />
+                Chat Connected
               </span>
             ) : (
               <span className="inline-flex items-center gap-1 rounded-full bg-rose-500/10 px-2 py-0.5 text-[11px] font-medium text-rose-500 border border-rose-500/20">

@@ -3,6 +3,7 @@ import { OrganizationGuard } from "@/modules/auth/ui/components/organization-gua
 import { DashboardSidebar } from "@/modules/dashboard/ui/components/dashboard-sidebar";
 import { SidebarProvider } from "@workspace/ui/components/sidebar";
 import { DemoBadge } from "@/modules/dashboard/ui/components/demo-badge";
+import { IncomingEscalationAlert } from "@/modules/dashboard/ui/components/incoming-escalation-alert";
 import { Provider } from "jotai";
 import { cookies } from "next/headers";
 
@@ -16,6 +17,7 @@ export const DashboardLayout = async ({ children }: { children: React.ReactNode 
       <OrganizationGuard>
         <Provider>
           <SidebarProvider defaultOpen={defaultOpen}>
+            <IncomingEscalationAlert />
             <DashboardSidebar />
             <main className="flex flex-1 flex-col">
               <DemoBadge />

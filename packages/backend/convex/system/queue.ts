@@ -318,6 +318,31 @@ export const getOne = internalQuery({
   handler: async (ctx, args) => ctx.db.get(args.queueEntryId),
 });
 
+export const isWaitingForHuman = internalQuery({
+  args: { conversationId: v.id("conversations") },
+  handler: async (ctx, args) => {
+    const entries = await ctx.db
+      .query("supportQueue")
+      .withIndex("by_conversation_id", (q) =>
+        q.eq("conversationId", args.conversationId),
+      )
+      .collect();
+
+    const hasAssignedHuman = entries.some(
+      (entry) =>
+        entry.status === "offered" ||
+        entry.status === "accepted" ||
+        entry.status === "connecting" ||
+        entry.status === "connected",
+    );
+    if (hasAssignedHuman) {
+      return false;
+    }
+
+    return entries.some((entry) => entry.status === "waiting");
+  },
+});
+
 export const setSummary = internalMutation({
   args: {
     queueEntryId: v.id("supportQueue"),

@@ -1,6 +1,7 @@
 import { ConvexError, v } from "convex/values";
 import { mutation, query } from "../_generated/server";
-import { internal } from "../_generated/api";
+import { components, internal } from "../_generated/api";
+import { saveMessage } from "@convex-dev/agent";
 import { MAX_SKILL_COUNT, MAX_SKILL_LENGTH } from "../lib/requestSecurity";
 
 // ---------------------------------------------------------------------------
@@ -227,7 +228,163 @@ export const acceptQueueEntry = mutation({
       });
     }
 
+    // Link an existing active Vapi call record if one exists for this queue entry.
+    // Do NOT fabricate a fake supportCalls row for text-chat-only escalations.
+    const existingCall = await ctx.db
+      .query("supportCalls")
+      .withIndex("by_queue_entry_id", (q) => q.eq("queueEntryId", args.queueEntryId))
+      .first();
+
+    if (!existingCall) {
+      const convCalls = await ctx.db
+        .query("supportCalls")
+        .withIndex("by_conversation_id", (q) =>
+          q.eq("conversationId", queueEntry.conversationId),
+        )
+        .order("desc")
+        .collect();
+      const activeVoiceCall = convCalls.find(
+        (c) =>
+          c.organizationId === orgId &&
+          Boolean(c.vapiCallId) &&
+          (c.status === "in_progress" ||
+            c.status === "ringing" ||
+            c.status === "initiating"),
+      );
+      if (activeVoiceCall) {
+        await ctx.db.patch(activeVoiceCall._id, {
+          queueEntryId: args.queueEntryId,
+          agentId: agentName,
+        });
+      }
+    }
+
     return queueEntry;
+  },
+});
+
+// ---------------------------------------------------------------------------
+// Operator: Attend / connect an accepted or waiting queue call
+// ---------------------------------------------------------------------------
+export const attendQueueEntry = mutation({
+  args: {
+    queueEntryId: v.id("supportQueue"),
+  },
+  handler: async (ctx, args) => {
+    const identity = await ctx.auth.getUserIdentity();
+    if (!identity || !identity.orgId) {
+      throw new ConvexError({
+        code: "UNAUTHORIZED",
+        message: "Organization not found",
+      });
+    }
+
+    const orgId = identity.orgId as string;
+    const agentId = identity.subject;
+    const agentName =
+      identity.name ||
+      `${identity.givenName ?? ""} ${identity.familyName ?? ""}`.trim() ||
+      "Operator";
+
+    const queueEntry = await ctx.db.get(args.queueEntryId);
+    if (!queueEntry || queueEntry.organizationId !== orgId) {
+      throw new ConvexError({
+        code: "NOT_FOUND",
+        message: "Queue entry not found",
+      });
+    }
+
+    if (
+      queueEntry.status === "completed" ||
+      queueEntry.status === "cancelled" ||
+      queueEntry.status === "expired" ||
+      queueEntry.status === "failed"
+    ) {
+      throw new ConvexError({
+        code: "BAD_REQUEST",
+        message: "This queue call is no longer active",
+      });
+    }
+
+    const now = Date.now();
+    await ctx.db.patch(args.queueEntryId, {
+      status: "connected",
+      assignedAgentId: agentId,
+      assignedAgentName: agentName,
+      connectedAt: queueEntry.connectedAt ?? now,
+    });
+
+    const agentRecord = await ctx.db
+      .query("supportAgentAvailability")
+      .withIndex("by_organization_id_and_agent_id", (q) =>
+        q.eq("organizationId", orgId).eq("agentId", agentId),
+      )
+      .unique();
+
+    if (agentRecord) {
+      await ctx.db.patch(agentRecord._id, {
+        status: "on_call",
+        currentConversationId: queueEntry.conversationId,
+        currentQueueEntryId: queueEntry._id,
+        lastActiveAt: now,
+      });
+    }
+
+    const existingCall = await ctx.db
+      .query("supportCalls")
+      .withIndex("by_queue_entry_id", (q) => q.eq("queueEntryId", args.queueEntryId))
+      .first();
+
+    let liveCallId = existingCall?.vapiCallId ? existingCall._id : undefined;
+
+    if (existingCall && existingCall.vapiCallId) {
+      await ctx.db.patch(existingCall._id, {
+        status:
+          existingCall.status === "ended" || existingCall.status === "failed"
+            ? existingCall.status
+            : "in_progress",
+        agentId: agentName,
+        connectedAt: existingCall.connectedAt ?? now,
+      });
+    } else {
+      // Check if an active Vapi voice call already exists for this conversation
+      const convCalls = await ctx.db
+        .query("supportCalls")
+        .withIndex("by_conversation_id", (q) =>
+          q.eq("conversationId", queueEntry.conversationId),
+        )
+        .order("desc")
+        .collect();
+      const activeVoiceCall = convCalls.find(
+        (c) =>
+          c.organizationId === orgId &&
+          Boolean(c.vapiCallId) &&
+          (c.status === "in_progress" ||
+            c.status === "ringing" ||
+            c.status === "initiating"),
+      );
+
+      if (activeVoiceCall) {
+        await ctx.db.patch(activeVoiceCall._id, {
+          queueEntryId: args.queueEntryId,
+          status: "in_progress",
+          agentId: agentName,
+          connectedAt: activeVoiceCall.connectedAt ?? now,
+        });
+        liveCallId = activeVoiceCall._id;
+      }
+    }
+
+    const finalCall = liveCallId ? await ctx.db.get(liveCallId) : null;
+    const hasLiveVapiControl = Boolean(
+      finalCall && (finalCall.controlUrl || finalCall.vapiCallId),
+    );
+
+    return {
+      queueEntryId: queueEntry._id,
+      conversationId: queueEntry.conversationId,
+      liveCallId: hasLiveVapiControl ? liveCallId : undefined,
+    };
   },
 });
 
@@ -253,10 +410,25 @@ export const completeQueueEntry = mutation({
       throw new ConvexError({ code: "NOT_FOUND", message: "Queue entry not found" });
     }
 
+    const now = Date.now();
     await ctx.db.patch(args.queueEntryId, {
       status: "completed",
-      completedAt: Date.now(),
+      completedAt: now,
     });
+
+    const existingCall = await ctx.db
+      .query("supportCalls")
+      .withIndex("by_queue_entry_id", (q) => q.eq("queueEntryId", args.queueEntryId))
+      .first();
+
+    if (existingCall && existingCall.status !== "ended" && existingCall.status !== "failed") {
+      const startRef = existingCall.connectedAt ?? existingCall.startedAt;
+      await ctx.db.patch(existingCall._id, {
+        status: "ended",
+        endedAt: now,
+        durationSeconds: Math.max(0, Math.round((now - startRef) / 1000)),
+      });
+    }
 
     const targetAgentId = queueEntry.assignedAgentId || identity.subject;
     const agentRecord = await ctx.db
@@ -304,6 +476,124 @@ export const completeQueueEntry = mutation({
 });
 
 // ---------------------------------------------------------------------------
+// Operator: Invite the customer to join a voice call directly from chat
+// ---------------------------------------------------------------------------
+export const initiateCallFromChat = mutation({
+  args: {
+    conversationId: v.id("conversations"),
+  },
+  handler: async (ctx, args) => {
+    const identity = await ctx.auth.getUserIdentity();
+    if (!identity || !identity.orgId) {
+      throw new ConvexError({
+        code: "UNAUTHORIZED",
+        message: "Organization not found",
+      });
+    }
+
+    const orgId = identity.orgId as string;
+    const agentId = identity.subject;
+    const agentName =
+      identity.name ||
+      `${identity.givenName ?? ""} ${identity.familyName ?? ""}`.trim() ||
+      "Support Specialist";
+
+    const conversation = await ctx.db.get(args.conversationId);
+    if (!conversation || conversation.organizationId !== orgId) {
+      throw new ConvexError({
+        code: "NOT_FOUND",
+        message: "Conversation not found",
+      });
+    }
+
+    if (conversation.status === "resolved") {
+      throw new ConvexError({
+        code: "BAD_REQUEST",
+        message: "Cannot start a call on a resolved conversation",
+      });
+    }
+
+    const contactSession = await ctx.db.get(conversation.contactSessionId);
+    if (!contactSession) {
+      throw new ConvexError({
+        code: "NOT_FOUND",
+        message: "Customer session not found",
+      });
+    }
+
+    const now = Date.now();
+    const existingEntries = await ctx.db
+      .query("supportQueue")
+      .withIndex("by_conversation_id", (q) =>
+        q.eq("conversationId", args.conversationId),
+      )
+      .order("desc")
+      .collect();
+
+    const activeEntry = existingEntries.find(
+      (e) =>
+        e.organizationId === orgId &&
+        (e.status === "waiting" ||
+          e.status === "offered" ||
+          e.status === "accepted" ||
+          e.status === "connecting" ||
+          e.status === "connected"),
+    );
+
+    let queueEntryId = activeEntry?._id;
+    if (activeEntry) {
+      await ctx.db.patch(activeEntry._id, {
+        status: "accepted",
+        assignedAgentId: agentId,
+        assignedAgentName: agentName,
+        offeredAt: now,
+        lastSeenAt: now,
+      });
+    } else {
+      queueEntryId = await ctx.db.insert("supportQueue", {
+        organizationId: orgId,
+        conversationId: args.conversationId,
+        contactSessionId: contactSession._id,
+        customerName: contactSession.name,
+        customerEmail: contactSession.email,
+        ...(contactSession.phone ? { customerPhone: contactSession.phone } : {}),
+        status: "accepted",
+        priority: "urgent",
+        position: 1,
+        joinedAt: now,
+        offeredAt: now,
+        estimatedWaitSeconds: 0,
+        lastSeenAt: now,
+        assignedAgentId: agentId,
+        assignedAgentName: agentName,
+        isCallback: false,
+      });
+    }
+
+    const inviteMessage = `${agentName} is ready for a voice call. Tap "Connect Call" above when you're ready to join.`;
+    await saveMessage(ctx, components.agent, {
+      threadId: conversation.threadId,
+      message: {
+        role: "assistant",
+        content: inviteMessage,
+      },
+    });
+
+    await ctx.db.patch(args.conversationId, {
+      status: "escalated",
+      lastMessageText: inviteMessage,
+      lastMessageRole: "assistant",
+      lastMessageAt: now,
+    });
+
+    return {
+      queueEntryId,
+      agentName,
+    };
+  },
+});
+
+// ---------------------------------------------------------------------------
 // Operator: Fetch voice call logs for a specific conversation
 // ---------------------------------------------------------------------------
 export const getCallLogs = query({
@@ -337,6 +627,11 @@ export const getCallLogs = query({
       .order("desc")
       .collect();
 
-    return calls.filter((c) => c.organizationId === orgId);
+    return calls
+      .filter((c) => c.organizationId === orgId)
+      .map(({ controlUrl, listenUrl, ...rest }) => ({
+        ...rest,
+        canControlLiveCall: Boolean(controlUrl || rest.vapiCallId),
+      }));
   },
 });

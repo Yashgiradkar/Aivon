@@ -14,10 +14,23 @@ import {
   verifySignedSessionToken,
 } from "../lib/sessionToken";
 
+function normalizePhoneNumber(rawPhone: string | undefined): string | undefined {
+  if (!rawPhone) return undefined;
+  const trimmed = rawPhone.trim();
+  if (!trimmed) return undefined;
+  const hasPlus = trimmed.startsWith("+");
+  const digits = trimmed.replace(/\D/g, "");
+  if (digits.length < 7 || digits.length > 15) {
+    return undefined;
+  }
+  return hasPlus ? `+${digits}` : digits;
+}
+
 export const create = mutation({
   args: {
     name: v.string(),
     email: v.string(),
+    phone: v.optional(v.string()),
     organizationId: v.string(),
     metadata: v.optional(
       v.object({
@@ -40,6 +53,13 @@ export const create = mutation({
     const name = args.name.trim();
     const email = args.email.trim().toLowerCase();
     const organizationId = args.organizationId.trim();
+    const normalizedPhone = normalizePhoneNumber(args.phone);
+    if (args.phone && args.phone.trim().length > 0 && !normalizedPhone) {
+      throw new ConvexError({
+        code: "BAD_REQUEST",
+        message: "Please enter a valid phone number (7–15 digits).",
+      });
+    }
     if (
       !name ||
       name.length > 120 ||
@@ -85,6 +105,7 @@ export const create = mutation({
     const contactSessionId = await ctx.db.insert("contactSessions", {
       name,
       email,
+      ...(normalizedPhone ? { phone: normalizedPhone } : {}),
       organizationId,
       expiresAt,
       metadata: args.metadata,
