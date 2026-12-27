@@ -35,6 +35,8 @@ Convex enforces isolation at the application layer through consistent, audited a
 
 2. **Customer Widget Isolation (`public/` functions)**:
    - Contact sessions are validated for expiration (`expiresAt < Date.now()`).
+   - **Token Storage Split:** Because third-party HttpOnly cookies are blocked inside cross-origin embedded iframes talking over Convex WebSockets, only the opaque `contactSessionId` persists in `localStorage`. The HMAC-SHA256 signed `sessionToken` (`ast_v1.*`) is held **strictly in browser memory** (Jotai `atom`), rotated on widget load via `public.contactSessions.issueSignedToken`, and purged from legacy `localStorage` keys automatically.
+   - `resolveSecret()` in `packages/backend/convex/lib/sessionToken.ts` fails closed in production (`NODE_ENV === "production"`) if neither `SESSION_HMAC_SECRET` nor `CLERK_SECRET_KEY` is set.
    - Every customer operation validates `conversation.contactSessionId === contactSession._id` and `conversation.organizationId === contactSession.organizationId`.
    - Prevents BOLA/IDOR by disallowing clients from supplying arbitrary conversation IDs without a matching session token.
 

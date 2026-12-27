@@ -48,10 +48,10 @@
 
 ## ADR-003: Session-Based Auth for Widget
 
-**Status:** Confirmed  
-**Evidence:** `public/contactSessions.ts`, `CONTACT_SESSION_KEY` in localStorage, expiry check in every public function.
+**Status:** Confirmed (Updated 2026-12-27)  
+**Evidence:** `public/contactSessions.ts`, `lib/sessionToken.ts`, `CONTACT_SESSION_KEY` (`contactSessionId` only) in `localStorage`, in-memory HMAC-SHA256 `sessionToken` (`ast_v1.*`) in Jotai `atom`, expiry check in every public function.
 
-**Decision:** The widget uses a custom session system (DB-stored `contactSessions` with 24h TTL) instead of Clerk.
+**Decision:** The widget uses a custom session system (DB-stored `contactSessions` with 24h TTL) instead of Clerk. Only the opaque `contactSessionId` persists in `localStorage`; the signed `sessionToken` is held strictly in browser memory and rotated on load via `issueSignedToken` (cross-origin iframe Convex WebSockets cannot reliably use third-party HttpOnly cookies).
 
 **Context:** Widget end-users are anonymous visitors — they should not need to create a Clerk account. The widget captures name + email for identification, then issues a session.
 

@@ -1,5 +1,39 @@
 # Production AI System Changelog
 
+## Phase O — Session Token Hardening, RAG Conflict Resolution, Offline Recovery & Voice Call UX
+
+### Date
+2026-12-27
+
+### What Changed
+
+**Widget Session & JWT Security**
+- Moved `contactSessionTokenAtomFamily` (`ast_v1.*`) from `localStorage` (`atomWithStorage`) to in-memory-only Jotai `atom<string | null>(null)` in `apps/widget/modules/widget/atoms/widget-atoms.ts`.
+- Updated `WidgetLoadingScreen` to purge legacy persisted token keys, rotate a fresh ephemeral signed token into memory on load, and clear stale IDs/tokens on expiry.
+- Hardened `packages/backend/convex/lib/sessionToken.ts` to throw in production when neither `SESSION_HMAC_SECRET` nor `CLERK_SECRET_KEY` is set.
+
+**RAG Document Conflict Detection & Resolution**
+- Added `packages/backend/convex/system/ai/rag/conflictResolver.ts` implementing deterministic precedence (`active` > `superseded`/`archived`/`draft`, `sourcePriority`, `effectiveDate`, `version`, `updatedAt`).
+- Unresolved equal-precedence conflicts on numeric claims (`currency`, `duration`, `percentage`) inject a `CRITICAL CONFLICT ALERT` instructing the LLM to cite all conflicting sources and offer human escalation.
+- Wired optional governance metadata args (`version`, `effectiveDate`, `sourcePriority`, `documentStatus`) in `private/files.ts`, propagated `metadata` in `corpus.ts`, and integrated conflict analysis in `unifiedSearch.ts`.
+
+**Offline Experience & Reliable Message Delivery**
+- Added `apps/widget/modules/widget/lib/message-delivery.ts` (draft/outbox persistence in `localStorage`, unique `idempotencyKey`, exponential backoff with jitter, and OpenAI/Anthropic/Grok/network retry classification).
+- Added optional `idempotencyKey` deduplication and safe provider-failure fallback messaging in `packages/backend/convex/public/messages.ts`.
+- Updated `widget-chat-screen.tsx` with offline banner, draft restore, auto-flush on `online`, and distinct delivery badges (`Sending…`, `Retrying (n/3)…`, `Sent`, `Failed` with `Retry`/`Dismiss`).
+
+**Voice Call Controls, Disconnect Sync & Admin Call UX**
+- Stopped fabricating fake `supportCalls` rows for text-only escalations (`private/queue.ts`).
+- Added `public.queue.registerVoiceCall`, `public.queue.completeVoiceCall`, and `private.queue.initiateCallFromChat` (plus **Call** button in admin chat header and **Join Voice** button in widget queue banner).
+- Updated `private.vapi.controlLiveCall` to sync real Vapi `startedAt`/`endedAt`/`summary`/`transcript` and return `{ ok: false, alreadyEnded: true }` gracefully instead of throwing an uncaught `ConvexError`.
+- Redesigned `conversation-call-logs.tsx` with clean white/neutral styling, explicit connection clarity (AI Handling Call vs. AI Muted · Control Mode vs. Call Ended vs. Chat Only), and scannable Call Log Summary rows.
+
+**Tests & Docs**
+- Added `eval/tests/securityConflictAndOfflineRecovery.test.ts` (passing).
+- Updated `docs/architecture.md`, `docs/api.md`, `docs/implementation.md`, and `SECURITY.md`.
+
+---
+
 ## Phase N — Voice-First AI Travel Agent & Multi-Turn Orchestration
 
 ### Date

@@ -32,7 +32,12 @@ The `/clerk-webhook` endpoint requires a **Svix signature** in headers (`svix-id
 The `/vapi-webhook` endpoint requires `x-vapi-secret` matching `VAPI_WEBHOOK_SECRET` and handles `tool-calls`, `status-update` (mirroring live call status and `call.monitor.controlUrl` / `listenUrl` into `supportCalls`), and `end-of-call-report`.
 
 ### Live Mid-Call Operator Control (`private.vapi.controlLiveCall` — action)
-Clerk-authenticated action verifying `supportCalls.organizationId === orgId`. Sends HTTPS `POST` commands exclusively to validated `*.vapi.ai` `controlUrl` endpoints (`mute_assistant`, `unmute_assistant`, `say`, `transfer` to an E.164 number, `end_call`). Raw `controlUrl` / `listenUrl` values are stripped from `private.queue.getCallLogs` and never sent to clients; the UI receives `canControlLiveCall: boolean`.
+Clerk-authenticated action verifying `supportCalls.organizationId === orgId`. Sends HTTPS `POST` commands exclusively to validated `*.vapi.ai` `controlUrl` endpoints (`mute_assistant`, `unmute_assistant`, `say`, `transfer` to an E.164 number, `end_call`). If Vapi reports the call has already ended (or `controlUrl` returns 404/410/5xx for an ended call), the record is synced to `ended` using Vapi's `startedAt`/`endedAt`/`summary`/`transcript` and the action returns `{ ok: false, alreadyEnded: true, command, message }` gracefully instead of throwing. Raw `controlUrl` / `listenUrl` values are stripped from `private.queue.getCallLogs`; clients receive `canControlLiveCall: boolean`.
+
+### Voice Call Lifecycle & Chat Invite Helpers
+- `public.queue.registerVoiceCall` (mutation): Called immediately after `vapi.start()` in the widget to persist the real `vapiCallId` in `supportCalls` (`status: "in_progress"`).
+- `public.queue.completeVoiceCall` (mutation): Called when the widget disconnects/ends a call (or unmounts) so the admin dashboard immediately transitions to `ended` with duration and readable `transcriptSummary`.
+- `private.queue.initiateCallFromChat` (mutation): Invites a customer directly from an admin chat by creating/updating the active `supportQueue` entry to `accepted`, marking the conversation `escalated`, and posting a message prompting the customer to tap **Connect Call**.
 
 ---
 
@@ -206,19 +211,22 @@ Sends a message from the widget user. Conditionally triggers the AI agent.
   prompt: string;
   threadId: string;
   contactSessionId: Id<"contactSessions">;
+  sessionToken?: string;     // In-memory HMAC-SHA256 signed token (ast_v1.*)
+  idempotencyKey?: string;   // Deduplicates retries against orchestrationExecutions
 }
 ```
 
-**Returns:** `void` (messages delivered via real-time Convex subscription)
+**Returns:** `{ deduplicated?: boolean; executionId?: string; status?: string; fallbackUsed?: boolean } | void` (messages delivered via real-time Convex subscription)
 
 **Errors:**
-- `UNAUTHORIZED` — session invalid or expired
+- `UNAUTHORIZED` — session invalid, expired, or tampered `sessionToken`
 - `NOT_FOUND` — conversation not found
-- `BAD_REQUEST` — conversation is resolved (cannot send to resolved conversations)
+- `BAD_REQUEST` — conversation is resolved or prompt violates safety guidelines
+- `LIMIT_REACHED` / `QUOTA_EXHAUSTED` / `RATE_LIMITED` — tier or rate limit enforced
 
-**AI trigger condition:** `conversation.status === "unresolved" && subscription.status === "active"`
+**AI trigger condition:** `(conversation.status === "unresolved" || isWaitingInQueue) && subscription.status === "active"` (or configured demo org)
 
-**Side effects:** Refreshes session; optionally runs AI agent with tools.
+**Side effects:** Refreshes session asynchronously; checks `idempotencyKey` to prevent duplicate messages/LLM calls; optionally runs `orchestrateConversationTurn` with safe fallback assistant messaging on provider failures.
 
 ---
 

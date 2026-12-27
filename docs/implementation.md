@@ -31,7 +31,9 @@ const contactSessionId = await ctx.db.insert("contactSessions", {
 });
 ```
 
-**Storage**: Session ID is stored in browser `localStorage` under the key `echo_contact_session`.
+**Storage**: Only the opaque `contactSessionId` is stored in browser `localStorage` under `${CONTACT_SESSION_KEY}_${organizationId}` so anonymous sessions survive reload. The HMAC-SHA256 signed `sessionToken` (`ast_v1.*`) is stored **in browser memory only** (Jotai `atom<string | null>(null)`), never in `localStorage`, `sessionStorage`, URLs, or logs. On initialization, `WidgetLoadingScreen` purges any legacy persisted `*_contact_session_token_*` keys, validates `contactSessionId`, and issues a fresh ephemeral token into memory via `public.contactSessions.issueSignedToken`.
+
+*(Offline recovery note: unsent text drafts and outbox messages — never JWTs — are stored separately per `(orgId, conversationId)` in `localStorage` via `apps/widget/modules/widget/lib/message-delivery.ts`.)*
 
 **Validation**: Every `public/` function that reads data validates:
 ```typescript
