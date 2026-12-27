@@ -106,9 +106,13 @@ export class MemoryManagerLogic {
       });
     }
 
-    // 2. Product / device entity references
+    // 2. Product / device entity references (skip generic non-entity words)
+    const GENERIC_ENTITIES = new Set([
+      "billing", "support", "account", "help", "issue", "error", "plan",
+      "service", "team", "user", "admin", "info", "details", "name", "email",
+    ]);
     const modelMatch = text.match(/\b(?:device\s+model|model|device|hardware|plan)\s+(?:is|number)?\s*([A-Za-z0-9_-]{3,20})\b/i);
-    if (modelMatch && modelMatch[1]) {
+    if (modelMatch && modelMatch[1] && !GENERIC_ENTITIES.has(modelMatch[1].toLowerCase())) {
       candidates.push({
         memoryType: "entity",
         key: `entity.product.${modelMatch[1].toLowerCase()}`,
@@ -147,13 +151,27 @@ export class MemoryManagerLogic {
    * Capped to maxTokens (default 300) to prevent prompt bloat.
    */
   public static formatMemoryPromptBlock(
-    memories: Array<{ memoryType: string; key: string; content: string; confidence: number }>,
+    memories: Array<{
+      memoryType: string;
+      key: string;
+      content: string;
+      confidence: number;
+      updatedAt?: number;
+    }>,
     maxTokens: number = 300
   ): string {
     if (!memories || memories.length === 0) return "";
 
-    // Sort by confidence descending
-    const sorted = [...memories].sort((a, b) => b.confidence - a.confidence);
+    // Filter out low-confidence entries and rank by confidence + recency freshness
+    const valid = memories.filter((m) => m.confidence >= 0.6);
+    if (valid.length === 0) return "";
+
+    const sorted = [...valid].sort((a, b) => {
+      if (Math.abs(b.confidence - a.confidence) > 0.05) {
+        return b.confidence - a.confidence;
+      }
+      return (b.updatedAt ?? 0) - (a.updatedAt ?? 0);
+    });
     const lines: string[] = [];
     let estimatedTokens = 20; // base overhead
 

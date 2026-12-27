@@ -56,8 +56,17 @@ export const upsertMemory = internalMutation({
         await ctx.db.patch(existing._id, {
           updatedAt: now,
           expiresAt,
+          confidence: Math.max(existing.confidence, args.confidence),
         });
         return { success: true, memoryId: existing._id, action: "refreshed" };
+      }
+
+      // Guard against noisy low-confidence extraction overwriting a higher-confidence active fact
+      if (args.confidence + 0.1 < existing.confidence && (!existing.expiresAt || existing.expiresAt > now)) {
+        return {
+          success: false,
+          reason: "Existing active memory has significantly higher confidence",
+        };
       }
 
       // Content changed: supersede old memory
@@ -109,8 +118,10 @@ export const getActiveCustomerMemories = internalQuery({
       )
       .collect();
 
-    // Filter out expired memories
-    const valid = memories.filter((m) => !m.expiresAt || m.expiresAt > now);
+    // Filter out expired and low-confidence memories on read
+    const valid = memories.filter(
+      (m) => (!m.expiresAt || m.expiresAt > now) && m.confidence >= 0.6,
+    );
 
     return valid.map((m) => ({
       _id: m._id,
@@ -119,6 +130,55 @@ export const getActiveCustomerMemories = internalQuery({
       content: m.content,
       confidence: m.confidence,
       createdAt: m.createdAt,
+      updatedAt: m.updatedAt,
     }));
+  },
+});
+
+/**
+ * Marks expired or low-confidence active memories as "expired" so storage and
+ * index scans stay lean over time. Safe to invoke from a cron or background job.
+ */
+export const archiveStaleMemories = internalMutation({
+  args: {
+    organizationId: v.string(),
+    customerIdentifier: v.optional(v.string()),
+    limit: v.optional(v.number()),
+  },
+  handler: async (ctx, args) => {
+    const now = Date.now();
+    const maxScan = Math.min(args.limit ?? 200, 500);
+    const activeRows = args.customerIdentifier
+      ? await ctx.db
+          .query("customerMemories")
+          .withIndex("by_org_and_customer", (q) =>
+            q
+              .eq("organizationId", args.organizationId)
+              .eq("customerIdentifier", args.customerIdentifier!)
+              .eq("status", "active"),
+          )
+          .take(maxScan)
+      : await ctx.db
+          .query("customerMemories")
+          .withIndex("by_organization_id", (q) =>
+            q.eq("organizationId", args.organizationId),
+          )
+          .filter((q) => q.eq(q.field("status"), "active"))
+          .take(maxScan);
+
+    let archivedCount = 0;
+    for (const row of activeRows) {
+      const isExpired = Boolean(row.expiresAt && row.expiresAt <= now);
+      const isLowConfidence = row.confidence < 0.6;
+      if (isExpired || isLowConfidence) {
+        await ctx.db.patch(row._id, {
+          status: "expired",
+          updatedAt: now,
+        });
+        archivedCount++;
+      }
+    }
+
+    return { scanned: activeRows.length, archivedCount };
   },
 });
