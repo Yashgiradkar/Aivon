@@ -12,7 +12,7 @@ import {
   ScaleIcon,
   Volume2Icon,
 } from "lucide-react";
-import Image from "next/image";
+import { memo } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
@@ -85,7 +85,7 @@ const accountItems = [
   },
 ];
 
-export const DashboardSidebar = () => {
+export const DashboardSidebar = memo(() => {
   const pathname = usePathname();
 
   const isActive = (url: string) => {
@@ -137,7 +137,7 @@ export const DashboardSidebar = () => {
                     )}
                     tooltip={item.title}
                   >
-                    <Link href={item.url}>
+                    <Link href={item.url} prefetch>
                       <item.icon className="size-4" />
                       <span>{item.title}</span>
                     </Link>
@@ -163,7 +163,7 @@ export const DashboardSidebar = () => {
                     )}
                     tooltip={item.title}
                   >
-                    <Link href={item.url}>
+                    <Link href={item.url} prefetch>
                       <item.icon className="size-4" />
                       <span>{item.title}</span>
                     </Link>
@@ -189,7 +189,7 @@ export const DashboardSidebar = () => {
                     )}
                     tooltip={item.title}
                   >
-                    <Link href={item.url}>
+                    <Link href={item.url} prefetch>
                       <item.icon className="size-4" />
                       <span>{item.title}</span>
                     </Link>
@@ -221,4 +221,5 @@ export const DashboardSidebar = () => {
       <SidebarRail />
     </Sidebar>
   );
-};
+});
+DashboardSidebar.displayName = "DashboardSidebar";

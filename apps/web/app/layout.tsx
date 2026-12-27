@@ -36,12 +36,25 @@ export default function RootLayout({
 }: Readonly<{
   children: React.ReactNode
 }>) {
+  const convexUrl = process.env.NEXT_PUBLIC_CONVEX_URL;
+  const clerkUrl = process.env.NEXT_PUBLIC_CLERK_FRONTEND_API_URL;
+
   return (
     <html lang="en" suppressHydrationWarning>
       <head>
-        {/* Preconnect to Convex to reduce WebSocket handshake latency */}
-        <link rel="preconnect" href={process.env.NEXT_PUBLIC_CONVEX_URL ?? ""} />
-        <link rel="dns-prefetch" href={process.env.NEXT_PUBLIC_CONVEX_URL ?? ""} />
+        {/* Preconnect to Convex & Clerk to reduce auth and WebSocket handshake latency */}
+        {convexUrl && (
+          <>
+            <link rel="preconnect" href={convexUrl} crossOrigin="anonymous" />
+            <link rel="dns-prefetch" href={convexUrl} />
+          </>
+        )}
+        {clerkUrl && (
+          <>
+            <link rel="preconnect" href={clerkUrl} crossOrigin="anonymous" />
+            <link rel="dns-prefetch" href={clerkUrl} />
+          </>
+        )}
       </head>
       <body
         className={`${fontSans.variable} ${fontMono.variable} font-sans antialiased `}

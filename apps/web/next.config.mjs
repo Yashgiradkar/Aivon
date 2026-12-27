@@ -20,6 +20,11 @@ const nextConfig = {
       "@convex-dev/agent",
       "@convex-dev/rag",
       "countries-and-timezones",
+      "@clerk/nextjs",
+      "recharts",
+      "react-hook-form",
+      "zod",
+      "sonner",
     ],
   },
   async redirects() {
