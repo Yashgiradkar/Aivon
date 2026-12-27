@@ -5,7 +5,8 @@ import { Button } from "@workspace/ui/components/button";
 import { Input } from "@workspace/ui/components/input";
 import { Label } from "@workspace/ui/components/label";
 import { Separator } from "@workspace/ui/components/separator";
-import { CopyIcon } from "lucide-react";
+import { CopyIcon, ExternalLinkIcon } from "lucide-react";
+import { getWidgetPreviewUrl } from "@/lib/demo-config";
 import { toast } from "sonner";
 import { IntegrationId, INTEGRATIONS } from "../../constants";
 import Image from "next/image";
@@ -79,6 +80,18 @@ export const IntegrationsView = () => {
                 <CopyIcon className="size-4" />
                 Copy
               </Button>
+              {organization?.id && (
+                <Button asChild className="gap-2" size="sm" variant="outline">
+                  <a
+                    href={getWidgetPreviewUrl(organization.id)}
+                    rel="noopener noreferrer"
+                    target="_blank"
+                  >
+                    <ExternalLinkIcon className="size-4" />
+                    Test Chat Widget
+                  </a>
+                </Button>
+              )}
             </div>
           </div>
 

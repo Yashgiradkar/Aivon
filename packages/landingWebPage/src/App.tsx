@@ -1,5 +1,6 @@
 import React from "react";
 import { AivonFlagship } from "./components/AivonFlagship";
+import { DEMO_DASHBOARD_URL } from "./config";
 
 export const App: React.FC = () => {
   return (
@@ -28,7 +29,7 @@ export const App: React.FC = () => {
 
         <div className="flex items-center gap-3">
           <a
-            href="https://aivon-dashboard.vercel.app/"
+            href={DEMO_DASHBOARD_URL}
             target="_blank"
             rel="noopener noreferrer"
             className="btn-secondary hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-mono transition-all"

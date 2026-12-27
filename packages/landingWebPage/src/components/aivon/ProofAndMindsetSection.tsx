@@ -1,4 +1,5 @@
 import React from "react";
+import { DEMO_DASHBOARD_URL, DEMO_WIDGET_URL } from "../../config";
 import { proofMetrics, engineerPillars } from "./data";
 
 export const ProofAndMindsetSection: React.FC = () => {
@@ -220,14 +221,22 @@ export const ProofAndMindsetSection: React.FC = () => {
               </p>
             </div>
 
-            <div className="flex items-center gap-3">
+            <div className="flex flex-wrap items-center gap-3">
               <a
-                href="https://aivon-dashboard.vercel.app/"
+                href={DEMO_DASHBOARD_URL}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="btn-primary px-5 py-2.5 rounded-xl font-bold text-xs uppercase tracking-wider"
               >
                 Launch Dashboard ↗
+              </a>
+              <a
+                href={DEMO_WIDGET_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="btn-secondary px-5 py-2.5 rounded-xl font-medium text-xs"
+              >
+                Try Chat Widget ↗
               </a>
               <a
                 href="https://github.com/Yashgiradkar/Aivon"

@@ -1,4 +1,5 @@
 import React from "react";
+import { DEMO_DASHBOARD_URL, DEMO_WIDGET_URL } from "../config";
 import { SimulatedEnvironment } from "./aivon/SimulatedEnvironment";
 import { WhyStorySection } from "./aivon/WhyStorySection";
 import { CoreSystemDiagram } from "./aivon/CoreSystemDiagram";
@@ -94,12 +95,20 @@ export const AivonFlagship: React.FC = () => {
 
           <div className="flex flex-wrap items-center gap-2.5 self-stretch sm:self-auto">
             <a
-              href="https://aivon-dashboard.vercel.app/"
+              href={DEMO_DASHBOARD_URL}
               target="_blank"
               rel="noopener noreferrer"
               className="btn-primary font-bold text-xs sm:text-sm px-5 py-2.5 rounded-xl flex items-center gap-2 flex-shrink-0"
             >
               Launch Dashboard ↗
+            </a>
+            <a
+              href={DEMO_WIDGET_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="btn-secondary font-medium text-xs sm:text-sm px-4 py-2.5 rounded-xl flex items-center gap-2 flex-shrink-0"
+            >
+              Try Chat Widget ↗
             </a>
             <a
               href="https://github.com/Yashgiradkar/Aivon"

@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { isDemoUserEnabled } from "@/lib/demo-config";
 
 const demoAttempts = new Map<string, number[]>();
 
@@ -16,8 +17,8 @@ function isRateLimited(key: string): boolean {
 }
 
 export async function POST(req: Request) {
-  if (process.env.DEMO_AUTH_ENABLED !== "true") {
-    return NextResponse.json({ error: "Not found" }, { status: 404 });
+  if (!isDemoUserEnabled()) {
+    return NextResponse.json({ error: "Demo access is disabled" }, { status: 404 });
   }
 
   // Extract client IP safely (take first IP in comma-separated list, sanitize)
@@ -33,7 +34,10 @@ export async function POST(req: Request) {
     const demoUserEmail = process.env.DEMO_USER_EMAIL?.trim().toLowerCase();
     const demoOrganizationId = process.env.DEMO_ORGANIZATION_ID?.trim();
     if (!clerkSecretKey || !demoUserEmail || !demoOrganizationId) {
-      return NextResponse.json({ error: "Not found" }, { status: 404 });
+      return NextResponse.json(
+        { error: "Demo mode is missing required environment variables (CLERK_SECRET_KEY, DEMO_USER_EMAIL, DEMO_ORGANIZATION_ID)." },
+        { status: 500 },
+      );
     }
 
     const usersRes = await fetch(
@@ -47,13 +51,16 @@ export async function POST(req: Request) {
     );
 
     if (!usersRes.ok) {
-      return NextResponse.json({ error: "Demo unavailable" }, { status: 503 });
+      return NextResponse.json({ error: `Clerk user lookup failed (${usersRes.status}).` }, { status: 503 });
     }
 
     const users = await usersRes.json();
     const demoUser = Array.isArray(users) ? users[0] : users?.data?.[0];
     if (!demoUser?.id) {
-      return NextResponse.json({ error: "Not found" }, { status: 404 });
+      return NextResponse.json(
+        { error: `No Clerk user found for DEMO_USER_EMAIL (${demoUserEmail}). Create or invite this user in your Clerk dashboard.` },
+        { status: 404 },
+      );
     }
 
     const tokenRes = await fetch("https://api.clerk.com/v1/sign_in_tokens", {
