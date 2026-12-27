@@ -28,7 +28,6 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@workspace/ui/components/select";
 import { Skeleton } from "@workspace/ui/components/skeleton";
-import { TechLoader } from "@/components/tech-loader";
 
 export const QueueView = () => {
   const router = useRouter();
@@ -263,14 +262,25 @@ export const QueueView = () => {
           </h2>
 
           {queueEntries === undefined ? (
-            <Card className="py-6">
-              <TechLoader
-                title="Loading Queue State"
-                description="Synchronizing active customer tickets and waiting sessions..."
-                compact
-                delayMs={100}
-              />
-            </Card>
+            <div className="space-y-3">
+              {Array.from({ length: 3 }).map((_, i) => (
+                <Card key={i} className="p-4">
+                  <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
+                    <div className="flex items-start gap-3">
+                      <Skeleton className="h-8 w-8 rounded-full shrink-0" />
+                      <div className="space-y-2">
+                        <Skeleton className="h-4 w-48" />
+                        <Skeleton className="h-3 w-32" />
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <Skeleton className="h-8 w-24 rounded-md" />
+                      <Skeleton className="h-8 w-28 rounded-md" />
+                    </div>
+                  </div>
+                </Card>
+              ))}
+            </div>
           ) : waitingEntries.length === 0 ? (
             <Card className="py-12 text-center text-muted-foreground">
               <CheckCircle2Icon className="mx-auto h-8 w-8 text-green-500 mb-2" />

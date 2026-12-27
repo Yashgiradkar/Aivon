@@ -2,7 +2,7 @@
 
 import { api } from "@workspace/backend/_generated/api";
 import { useQuery } from "convex/react";
-import { TechLoader } from "@/components/tech-loader";
+import { Skeleton } from "@workspace/ui/components/skeleton";
 import { CustomizationForm } from "../components/customization-form";
 
 export const CustomizationView = () => {
@@ -10,18 +10,6 @@ export const CustomizationView = () => {
   const vapiPlugin = useQuery(api.private.plugins.getOne, { service: "vapi" });
 
   const isLoading = widgetSettings === undefined || vapiPlugin === undefined;
-
-  if (isLoading) {
-    return (
-      <div className="min-h-screen flex flex-col items-center justify-center bg-muted p-8">
-        <TechLoader
-          title="Loading Widget Configuration"
-          description="Fetching live settings, suggestion chips, and voice routing..."
-          delayMs={100}
-        />
-      </div>
-    );
-  }
 
   return (
     <div className="flex min-h-screen flex-col bg-muted p-8">
@@ -34,10 +22,21 @@ export const CustomizationView = () => {
         </div>
 
         <div className="mt-8">
-          <CustomizationForm
-            initialData={widgetSettings}
-            hasVapiPlugin={!!vapiPlugin}
-          />
+          {isLoading ? (
+            <div className="space-y-4 rounded-xl border bg-background p-6">
+              <Skeleton className="h-5 w-40" />
+              <Skeleton className="h-10 w-full" />
+              <Skeleton className="h-5 w-48" />
+              <Skeleton className="h-10 w-full" />
+              <Skeleton className="h-10 w-full" />
+              <Skeleton className="h-10 w-32 ml-auto" />
+            </div>
+          ) : (
+            <CustomizationForm
+              initialData={widgetSettings}
+              hasVapiPlugin={!!vapiPlugin}
+            />
+          )}
         </div>
       </div>
     </div>

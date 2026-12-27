@@ -25,16 +25,37 @@ import {
   AIMessage,
   AIMessageContent,
 } from "@workspace/ui/components/ai/message";
-import { AIResponse } from "@workspace/ui/components/ai/response";
 import { Form, FormField } from "@workspace/ui/components/form";
 import { z } from "zod";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { DicebearAvatar } from "@workspace/ui/components/dicebear-avatar";
 import { DictationButton } from "@workspace/ui/components/dictation-button";
+import dynamic from "next/dynamic";
 import { ConversationStatusButton } from "../components/conversation-status-button";
-import { ConversationCallLogs } from "../components/conversation-call-logs";
-import { ConversationSourceAttribution } from "../components/conversation-source-attribution";
+
+const ConversationCallLogs = dynamic(
+  () => import("../components/conversation-call-logs").then((mod) => mod.ConversationCallLogs),
+  { ssr: false }
+);
+
+const ConversationSourceAttribution = dynamic(
+  () =>
+    import("../components/conversation-source-attribution").then(
+      (mod) => mod.ConversationSourceAttribution
+    ),
+  { ssr: false }
+);
+
+const AIResponse = dynamic(
+  () => import("@workspace/ui/components/ai/response").then((mod) => mod.AIResponse),
+  {
+    ssr: false,
+    loading: () => (
+      <span className="inline-block h-4 w-24 animate-pulse rounded bg-current/15 align-middle" />
+    ),
+  }
+);
 import { useState } from "react";
 import { cn, formatDisplayMessageContent } from "@workspace/ui/lib/utils";
 import { Skeleton } from "@workspace/ui/components/skeleton";
