@@ -95,13 +95,18 @@ export function normalizeCandidates(
 ): FusedCandidate[] {
   // Use entryId as the canonical ID so dense and BM25 results for the same
   // document collapse to one candidate before RRF scoring.
-  const denseCandidates: CandidateItem[] = vectorEntries.map((e) => ({
-    id: (e.entryId as string) || `dense_no_entry_${Math.random()}`,
-    entryId: (e.entryId as string) || "",
-    title: (e.title as string) || "Knowledge Document",
-    text: (e.text as string) || "",
-    score: e.score,
-  }));
+  const denseCandidates: CandidateItem[] = vectorEntries.map((e, idx) => {
+    const title = (e.title as string) || "Knowledge Document";
+    const entryId = (e.entryId as string) || "";
+    const fallbackId = entryId || `dense_title_${title.toLowerCase().trim()}_${idx}`;
+    return {
+      id: fallbackId,
+      entryId,
+      title,
+      text: (e.text as string) || "",
+      score: e.score,
+    };
+  });
 
   // For BM25, multiple chunks may share the same entryId. Deduplicate by
   // entryId, keeping the chunk with the highest BM25 score as the representative.

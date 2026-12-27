@@ -301,10 +301,19 @@ export async function executeUnifiedRetrieval(
       bm25Weight: 1.0,
     });
 
-    candidateList = fused.slice(0, limit).map((f) => ({
+    // High-recall hybrid pool -> rerank for precision before slicing to final limit
+    const recallPool = fused.slice(0, Math.max(limit * 2, 8)).map((f) => ({
       title: f.title,
       text: f.text,
       score: f.rrfScore,
+      rrfScore: f.rrfScore,
+    }));
+    const reranked = await rerankSearchResults(query, recallPool, limit);
+
+    candidateList = reranked.entries.map((e) => ({
+      title: (e.title as string) || "Knowledge Document",
+      text: (e.text as string) || "",
+      score: typeof e.combinedScore === "number" ? e.combinedScore : ((e.rrfScore as number) ?? e.score ?? 0),
       retrievalSource: "hybrid_rrf",
     }));
   } else if (denseEntries.length > 0) {

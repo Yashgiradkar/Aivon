@@ -28,8 +28,12 @@ export class OrchestrationPolicyManager {
       return { allowed: false, reason: "Missing organization identifier" };
     }
 
-    // Anonymous widget cannot perform unvetted state-changing operations requiring admin approval
-    if (context.channel === "chat" && capability.requiresApproval) {
+    // Anonymous customer channels (chat & voice) cannot perform unvetted
+    // state-changing operations requiring human approval or operator credentials.
+    if (
+      (context.channel === "chat" || context.channel === "voice") &&
+      capability.requiresApproval
+    ) {
       return {
         allowed: false,
         reason: "Operation requires human approval or operator credentials",
