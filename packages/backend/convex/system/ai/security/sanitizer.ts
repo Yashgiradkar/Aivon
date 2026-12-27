@@ -102,7 +102,11 @@ export function maskPIIForLogging(text: string): string {
     .replace(PII_PATTERNS.ssn, "[REDACTED_SSN]")
     .replace(PII_PATTERNS.email, "[REDACTED_EMAIL]")
     .replace(PII_PATTERNS.phone, "[REDACTED_PHONE]")
-    .replace(PII_PATTERNS.apiKey, "[REDACTED_API_KEY]");
+    .replace(PII_PATTERNS.apiKey, "[REDACTED_API_KEY]")
+    // Redact signed widget session tokens, JWTs, and account/order/policy IDs
+    .replace(/\bast_v1\.[A-Za-z0-9_-]+\.[0-9a-fA-F]+\b/g, "[REDACTED_TOKEN]")
+    .replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/g, "[REDACTED_JWT]")
+    .replace(/\b(?:TEST-POL|POL|ACC|INV|ORD|TXN)-[A-Za-z0-9-]{4,}\b/gi, "[REDACTED_ID]");
 }
 
 /**

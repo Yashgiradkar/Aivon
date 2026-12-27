@@ -5,6 +5,7 @@ import {
   assertBoundedText,
   MAX_HUMAN_REVIEW_NOTES_LENGTH,
 } from "../lib/requestSecurity";
+import { maskPIIForLogging } from "../system/ai/security/sanitizer";
 
 export const list = query({
   args: {
@@ -168,10 +169,12 @@ export const submitHumanReview = mutation({
     await ctx.db.patch(args.evaluationId, {
       humanReviewStatus: args.status,
       humanReviewNotes: args.notes
-        ? assertBoundedText(
-            args.notes,
-            MAX_HUMAN_REVIEW_NOTES_LENGTH,
-            "Review notes",
+        ? maskPIIForLogging(
+            assertBoundedText(
+              args.notes,
+              MAX_HUMAN_REVIEW_NOTES_LENGTH,
+              "Review notes",
+            ),
           )
         : undefined,
       humanReviewedBy: identity.name || identity.email || "Operator",

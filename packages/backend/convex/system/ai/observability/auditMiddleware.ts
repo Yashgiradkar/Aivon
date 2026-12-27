@@ -162,6 +162,10 @@ export class AuditMiddleware {
       ...e,
       snippet: maskPIIForLogging(e.snippet),
     }));
+    const sanitizedResponse = maskPIIForLogging(lineage.generatedResponse);
+    const sanitizedSpeechResponse = lineage.speechFormattedResponse
+      ? maskPIIForLogging(lineage.speechFormattedResponse)
+      : undefined;
 
     try {
       if (ctx?.scheduler?.runAfter) {
@@ -174,8 +178,8 @@ export class AuditMiddleware {
           userQuery: sanitizedQuery,
           effectiveStrategy: lineage.effectiveStrategy,
           retrievedEvidence: sanitizedEvidence,
-          generatedResponse: lineage.generatedResponse,
-          speechFormattedResponse: lineage.speechFormattedResponse,
+          generatedResponse: sanitizedResponse,
+          speechFormattedResponse: sanitizedSpeechResponse,
           model: lineage.model,
           voiceMetadata: lineage.voiceMetadata,
           latencyMs: lineage.latencyMs,
@@ -192,8 +196,8 @@ export class AuditMiddleware {
           userQuery: sanitizedQuery,
           effectiveStrategy: lineage.effectiveStrategy,
           retrievedEvidence: sanitizedEvidence,
-          generatedResponse: lineage.generatedResponse,
-          speechFormattedResponse: lineage.speechFormattedResponse,
+          generatedResponse: sanitizedResponse,
+          speechFormattedResponse: sanitizedSpeechResponse,
           model: lineage.model,
           voiceMetadata: lineage.voiceMetadata,
           latencyMs: lineage.latencyMs,
