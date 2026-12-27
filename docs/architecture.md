@@ -468,3 +468,28 @@ flowchart TD
    - Convex guarantees serializable ACID mutation execution — preventing two customers from reserving the same agent or two agents from picking the same customer.
 
 ---
+
+## 8. Widget Session Security, RAG Conflict Resolution & Offline Recovery
+
+### 8.1 Widget Session & Token Storage (`apps/widget`, `packages/backend/convex/lib/sessionToken.ts`)
+- **Why not HttpOnly cookies:** The embedded widget runs inside a cross-origin iframe communicating directly with Convex via WebSockets, where third-party cookies are blocked in modern browsers.
+- **Storage split:** Only the opaque `contactSessionId` is persisted in `localStorage` so anonymous sessions survive reload. The HMAC-SHA256 signed `sessionToken` (`ast_v1.*`) is stored **in browser memory only** (Jotai `atom`, never `localStorage`, `sessionStorage`, URLs, or logs).
+- **Rotation & legacy purge:** On widget initialization (`WidgetLoadingScreen`), legacy persisted token keys are purged from `localStorage`. When `contactSessionId` validates against Convex, a fresh ephemeral signed token is issued into memory via `public.contactSessions.issueSignedToken`. On expiry/failure, both the ID and token are cleared.
+- **Production secret guard:** `resolveSecret()` in `sessionToken.ts` throws in production (`NODE_ENV === "production"`) if neither `SESSION_HMAC_SECRET` nor `CLERK_SECRET_KEY` is configured.
+
+### 8.2 RAG Document Conflict Detection & Resolution (`packages/backend/convex/system/ai/rag/conflictResolver.ts`)
+- **Metadata propagation:** `private.files.addFile` accepts optional `version`, `effectiveDate`, `sourcePriority` (`official` | `internal` | `community`), and `documentStatus` (`active` | `superseded` | `archived` | `draft`), and `corpus.ts` preserves `entry.metadata`. Inline header tags (`[Version:]`, `[Effective:]`, `[Status:]`, `[Priority:]`) are also parsed.
+- **Deterministic precedence hierarchy:**
+  1. `active` status beats `superseded`, `archived`, and `draft`.
+  2. Higher `sourcePriority` (`official` = 3 > `internal` = 2 > `community` = 1).
+  3. Newer `effectiveDate` (ISO date).
+  4. Higher numeric/semver `version`.
+  5. Newer `updatedAt` timestamp.
+- **Unresolved tie policy:** When two active documents at equal precedence present conflicting numeric claims (`currency`, `duration`, `percentage`) on the same topic, `detectAndResolveConflicts()` flags `hasUnresolvedConflict: true` and injects a `CRITICAL CONFLICT ALERT` instructing the LLM to disclose both conflicting sources, avoid silently picking one value, and offer human escalation.
+
+### 8.3 Offline Experience & Reliable Message Delivery (`apps/widget/modules/widget/lib/message-delivery.ts`, `public/messages.ts`)
+- **Draft & outbox persistence:** Unsent text drafts and outbox messages (never JWTs) are persisted per `(orgId, conversationId)` in `localStorage` and restored on reload/reopen.
+- **Idempotency:** Each outgoing message generates a unique `idempotencyKey` (`msg_<timestamp>_<rand>`) passed to `public.messages.create` and checked against `orchestrationExecutions.by_idempotency_key` to prevent duplicate messages or LLM calls on retry.
+- **Retry & backoff:** Transient network/provider failures (offline, timeout, 429, 5xx, OpenAI/Anthropic/Grok overload) retry automatically with exponential backoff + jitter (up to 3 attempts) and auto-flush on the browser `online` event.
+- **Delivery status UI:** Distinct badges show `Sending…`, `Retrying (n/3)…`, `Sent`, and `Failed` (with manual `Retry` and `Dismiss` actions).
+- **Provider fallback:** Unhandled orchestration/LLM provider errors return a safe fallback assistant message without losing user input.

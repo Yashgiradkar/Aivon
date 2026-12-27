@@ -7,3 +7,4 @@ export * from "./structure";
 export * from "./corpus";
 export * from "./incremental";
 export * from "./adaptiveTiering";
+export * from "./conflictResolver";

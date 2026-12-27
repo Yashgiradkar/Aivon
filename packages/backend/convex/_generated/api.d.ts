@@ -69,6 +69,7 @@ import type * as system_ai_orchestration_types from "../system/ai/orchestration/
 import type * as system_ai_rag from "../system/ai/rag.js";
 import type * as system_ai_rag_adaptiveTiering from "../system/ai/rag/adaptiveTiering.js";
 import type * as system_ai_rag_bm25 from "../system/ai/rag/bm25.js";
+import type * as system_ai_rag_conflictResolver from "../system/ai/rag/conflictResolver.js";
 import type * as system_ai_rag_corpus from "../system/ai/rag/corpus.js";
 import type * as system_ai_rag_fusion from "../system/ai/rag/fusion.js";
 import type * as system_ai_rag_incremental_chunkEmbeddingCache from "../system/ai/rag/incremental/chunkEmbeddingCache.js";
@@ -192,6 +193,7 @@ declare const fullApi: ApiFromModules<{
   "system/ai/rag": typeof system_ai_rag;
   "system/ai/rag/adaptiveTiering": typeof system_ai_rag_adaptiveTiering;
   "system/ai/rag/bm25": typeof system_ai_rag_bm25;
+  "system/ai/rag/conflictResolver": typeof system_ai_rag_conflictResolver;
   "system/ai/rag/corpus": typeof system_ai_rag_corpus;
   "system/ai/rag/fusion": typeof system_ai_rag_fusion;
   "system/ai/rag/incremental/chunkEmbeddingCache": typeof system_ai_rag_incremental_chunkEmbeddingCache;

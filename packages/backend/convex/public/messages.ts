@@ -20,8 +20,17 @@ export const create = action({
     threadId: v.string(),
     contactSessionId: v.id("contactSessions"),
     sessionToken: v.optional(v.string()),
+    idempotencyKey: v.optional(v.string()),
   },
-  handler: async (ctx, args) => {
+  handler: async (
+    ctx,
+    args,
+  ): Promise<{
+    deduplicated?: boolean;
+    executionId?: string;
+    status?: string;
+    fallbackUsed?: boolean;
+  } | void> => {
     // Cryptographically verify HMAC-SHA256 session token if provided
     if (args.sessionToken) {
       const tokenVerification = await verifySignedSessionToken(args.sessionToken);
@@ -83,6 +92,31 @@ export const create = action({
         code: "BAD_REQUEST",
         message: "Conversation resolved",
       });
+    }
+
+    // Idempotency guard: prevent duplicate user messages or LLM calls when the
+    // widget retries after a dropped response or reconnect.
+    const cleanIdempotencyKey = args.idempotencyKey?.trim().slice(0, 128);
+    if (cleanIdempotencyKey) {
+      const existingExec = await ctx.runQuery(
+        internal.system.orchestrations.getByIdempotencyKey,
+        {
+          idempotencyKey: cleanIdempotencyKey,
+          organizationId: conversation.organizationId,
+        },
+      );
+      if (
+        existingExec &&
+        (existingExec.status === "completed" ||
+          existingExec.status === "escalated" ||
+          existingExec.status === "running")
+      ) {
+        return {
+          deduplicated: true,
+          executionId: String(existingExec._id),
+          status: existingExec.status,
+        };
+      }
     }
 
     const subscription = await ctx.runQuery(
@@ -221,15 +255,42 @@ export const create = action({
       });
 
       if (shouldTriggerAgent) {
-        const orchestration = await orchestrateConversationTurn(ctx, {
-          organizationId: conversation.organizationId,
-          conversationId: conversation._id,
-          threadId: args.threadId,
-          contactSessionId: args.contactSessionId,
-          prompt: cleanPrompt,
-          promptMessageId: savedUserMessage.messageId,
-          channel: "chat",
-        });
+        let orchestration;
+        try {
+          orchestration = await orchestrateConversationTurn(ctx, {
+            organizationId: conversation.organizationId,
+            conversationId: conversation._id,
+            threadId: args.threadId,
+            contactSessionId: args.contactSessionId,
+            prompt: cleanPrompt,
+            promptMessageId: savedUserMessage.messageId,
+            channel: "chat",
+            ...(cleanIdempotencyKey
+              ? { idempotencyKey: cleanIdempotencyKey }
+              : {}),
+          });
+        } catch (providerErr) {
+          console.error("[public.messages.create] AI provider/orchestration error:", providerErr);
+          const fallbackText =
+            "I'm having temporary trouble reaching our AI service. Your message has been saved — please retry in a moment or request a human specialist above.";
+          await saveMessage(ctx, components.agent, {
+            threadId: args.threadId,
+            message: {
+              role: "assistant",
+              content: fallbackText,
+            },
+          });
+          await ctx.runMutation(internal.system.conversations.updateLastMessage, {
+            conversationId: conversation._id,
+            lastMessageText: fallbackText,
+            lastMessageRole: "assistant",
+            lastMessageAt: Date.now(),
+          });
+          return {
+            deduplicated: false,
+            fallbackUsed: true,
+          };
+        }
 
         const lastText = orchestration.responseMessage;
         totalTokensUsed = orchestration.totalTokensUsed;

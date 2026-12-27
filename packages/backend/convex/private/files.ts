@@ -111,6 +111,23 @@ export const addFile = action({
     mimeType: v.string(),
     bytes: v.bytes(),
     category: v.optional(v.string()),
+    version: v.optional(v.string()),
+    effectiveDate: v.optional(v.string()),
+    sourcePriority: v.optional(
+      v.union(
+        v.literal("official"),
+        v.literal("internal"),
+        v.literal("community"),
+      ),
+    ),
+    documentStatus: v.optional(
+      v.union(
+        v.literal("active"),
+        v.literal("superseded"),
+        v.literal("archived"),
+        v.literal("draft"),
+      ),
+    ),
   },
   handler: async (ctx, args) => {
     const identity = await ctx.auth.getUserIdentity();
@@ -231,6 +248,11 @@ export const addFile = action({
             uploadedBy: orgId, // Important for deletion
             filename,
             category: category ?? null,
+            version: args.version?.trim() || "1.0",
+            effectiveDate: args.effectiveDate?.trim() || null,
+            sourcePriority: args.sourcePriority ?? "internal",
+            documentStatus: args.documentStatus ?? "active",
+            updatedAt: Date.now(),
           } as EntryMetadata,
           contentHash: incrementalResult.documentHash,
         });

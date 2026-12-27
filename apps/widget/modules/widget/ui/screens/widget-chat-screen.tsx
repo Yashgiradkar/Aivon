@@ -31,13 +31,34 @@ import {
 } from "@workspace/ui/components/ai/input";
 import { AIMessage, AIMessageContent } from "@workspace/ui/components/ai/message";
 import { AIResponse } from "@workspace/ui/components/ai/response";
-import { useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { WidgetQueueBanner } from "../components/widget-queue-banner";
 import { WidgetCallbackDialog } from "../components/widget-callback-dialog";
 import { WidgetCallLogs } from "../components/widget-call-logs";
 import { WidgetSourceAttribution } from "../components/widget-source-attribution";
-import { HeadsetIcon, PhoneForwardedIcon, MessageSquareIcon, AlertCircleIcon } from "lucide-react";
+import {
+  HeadsetIcon,
+  PhoneForwardedIcon,
+  MessageSquareIcon,
+  AlertCircleIcon,
+  WifiOffIcon,
+  RotateCwIcon,
+  ClockIcon,
+  CheckIcon,
+  XIcon,
+} from "lucide-react";
 import { useMutation } from "convex/react";
+import {
+  computeBackoffDelayMs,
+  createIdempotencyKey,
+  isRetryableDeliveryError,
+  loadDraft,
+  loadOutbox,
+  MAX_DELIVERY_RETRIES,
+  OutboxMessage,
+  saveDraft,
+  saveOutbox,
+} from "../../lib/message-delivery";
 
 const formSchema = z.object({
   message: z.string().min(1, "Message is required"),
@@ -50,6 +71,11 @@ export const WidgetChatScreen = () => {
   const [callbackOpen, setCallbackOpen] = useState(false);
   const [isSending, setIsSending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
+  const [isOnline, setIsOnline] = useState(
+    typeof navigator === "undefined" ? true : navigator.onLine
+  );
+  const [outbox, setOutbox] = useState<OutboxMessage[]>([]);
+  const retryTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
 
   const widgetSettings = useAtomValue(widgetSettingsAtom);
   const conversationId = useAtomValue(conversationIdAtom);
@@ -139,37 +165,192 @@ export const WidgetChatScreen = () => {
   });
 
   const createMessage = useAction(api.public.messages.create);
-  const onSubmit = async (values: z.infer<typeof formSchema>) => {
-    if (!conversation || !contactSessionId || isSending) {
-      return;
+
+  // Restore draft & unsent outbox on mount / conversation switch
+  useEffect(() => {
+    if (!organizationId || !conversationId) return;
+    const restoredDraft = loadDraft(organizationId, conversationId);
+    if (restoredDraft) {
+      form.setValue("message", restoredDraft, { shouldValidate: true });
     }
+    const restoredOutbox = loadOutbox(organizationId, conversationId);
+    setOutbox(restoredOutbox);
+  }, [organizationId, conversationId, form]);
 
-    if (isLimitReached) {
-      return;
-    }
+  // Persist draft whenever message input changes
+  const watchedMessage = form.watch("message");
+  useEffect(() => {
+    if (!organizationId || !conversationId) return;
+    saveDraft(organizationId, conversationId, watchedMessage ?? "");
+  }, [organizationId, conversationId, watchedMessage]);
 
-    setSendError(null);
-    setIsSending(true);
-    form.reset();
+  // Persist outbox whenever it updates
+  useEffect(() => {
+    if (!organizationId || !conversationId) return;
+    saveOutbox(organizationId, conversationId, outbox);
+  }, [organizationId, conversationId, outbox]);
 
-    try {
-      await createMessage({
-        threadId: conversation.threadId,
-        prompt: values.message,
-        contactSessionId,
-        sessionToken: contactSessionToken || undefined,
+  // Clean up retry timers on unmount
+  useEffect(() => {
+    const timers = retryTimersRef.current;
+    return () => {
+      timers.forEach((timer) => clearTimeout(timer));
+      timers.clear();
+    };
+  }, []);
+
+  const attemptSendOutboxMessage = useCallback(
+    async (item: OutboxMessage, attemptNumber: number) => {
+      if (!conversation || !contactSessionId) return;
+
+      setOutbox((prev) =>
+        prev.map((m) =>
+          m.id === item.id
+            ? {
+                ...m,
+                attempts: attemptNumber,
+                status: attemptNumber > 1 ? "retrying" : "pending",
+                lastError: undefined,
+              }
+            : m,
+        ),
+      );
+      setIsSending(true);
+      setSendError(null);
+
+      try {
+        await createMessage({
+          threadId: conversation.threadId,
+          prompt: item.text,
+          contactSessionId,
+          sessionToken: contactSessionToken || undefined,
+          idempotencyKey: item.idempotencyKey,
+        });
+
+        setOutbox((prev) => prev.filter((m) => m.id !== item.id));
+      } catch (err: any) {
+        const retryable = isRetryableDeliveryError(err);
+        const errorMessage =
+          err?.data?.message ||
+          err?.message ||
+          "Unable to send message right now. Your message is saved locally.";
+
+        if (
+          retryable &&
+          attemptNumber < MAX_DELIVERY_RETRIES &&
+          typeof navigator !== "undefined" &&
+          navigator.onLine
+        ) {
+          const delayMs = computeBackoffDelayMs(attemptNumber);
+          setOutbox((prev) =>
+            prev.map((m) =>
+              m.id === item.id
+                ? {
+                    ...m,
+                    attempts: attemptNumber,
+                    status: "retrying",
+                    lastError: errorMessage,
+                  }
+                : m,
+            ),
+          );
+          const timer = setTimeout(() => {
+            retryTimersRef.current.delete(item.id);
+            void attemptSendOutboxMessage(item, attemptNumber + 1);
+          }, delayMs);
+          retryTimersRef.current.set(item.id, timer);
+        } else {
+          setSendError(errorMessage);
+          setOutbox((prev) =>
+            prev.map((m) =>
+              m.id === item.id
+                ? {
+                    ...m,
+                    attempts: attemptNumber,
+                    status: "failed",
+                    lastError: errorMessage,
+                  }
+                : m,
+            ),
+          );
+        }
+      } finally {
+        setIsSending(false);
+      }
+    },
+    [conversation, contactSessionId, contactSessionToken, createMessage],
+  );
+
+  // Track browser online/offline state and auto-flush queued messages on reconnect
+  useEffect(() => {
+    const handleOnline = () => {
+      setIsOnline(true);
+      setSendError(null);
+      setOutbox((current) => {
+        const queued = current.filter(
+          (m) => m.status === "pending" || m.status === "failed",
+        );
+        queued.forEach((item) => {
+          void attemptSendOutboxMessage(item, 1);
+        });
+        return current;
       });
-    } catch (err: any) {
-      console.error("Failed to send message:", err);
-      const errorMessage =
-        err?.data?.message ||
-        err?.message ||
-        "Unable to send message right now. Please try again.";
-      setSendError(errorMessage);
-      form.setValue("message", values.message, { shouldValidate: true });
-    } finally {
-      setIsSending(false);
+    };
+    const handleOffline = () => {
+      setIsOnline(false);
+    };
+    window.addEventListener("online", handleOnline);
+    window.addEventListener("offline", handleOffline);
+    return () => {
+      window.removeEventListener("online", handleOnline);
+      window.removeEventListener("offline", handleOffline);
+    };
+  }, [attemptSendOutboxMessage]);
+
+  const handleRetryOutbox = (id: string) => {
+    const item = outbox.find((m) => m.id === id);
+    if (!item) return;
+    void attemptSendOutboxMessage(item, 1);
+  };
+
+  const handleDismissOutbox = (id: string) => {
+    const timer = retryTimersRef.current.get(id);
+    if (timer) {
+      clearTimeout(timer);
+      retryTimersRef.current.delete(id);
     }
+    setOutbox((prev) => prev.filter((m) => m.id !== id));
+  };
+
+  const onSubmit = async (values: z.infer<typeof formSchema>) => {
+    if (!conversation || !contactSessionId || isLimitReached) {
+      return;
+    }
+
+    const trimmed = values.message.trim();
+    if (!trimmed) return;
+
+    const idempotencyKey = createIdempotencyKey();
+    const outboxItem: OutboxMessage = {
+      id: idempotencyKey,
+      idempotencyKey,
+      text: trimmed,
+      createdAt: Date.now(),
+      attempts: 0,
+      status: isOnline ? "pending" : "failed",
+      ...(isOnline ? {} : { lastError: "Offline — will send automatically when reconnected." }),
+    };
+
+    form.reset();
+    saveDraft(organizationId, conversationId, "");
+    setOutbox((prev) => [...prev, outboxItem]);
+
+    if (!isOnline) {
+      setSendError("You're offline. Your message is saved locally and will send when you reconnect.");
+      return;
+    }
+
+    await attemptSendOutboxMessage(outboxItem, 1);
   };
 
   return (
@@ -210,6 +391,12 @@ export const WidgetChatScreen = () => {
         </div>
       </WidgetHeader>
       <WidgetQueueBanner />
+      {!isOnline && (
+        <div className="flex items-center gap-2 border-b border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-[11px] text-amber-800 dark:text-amber-300">
+          <WifiOffIcon className="size-3.5 shrink-0" />
+          <span>You&apos;re offline. Drafts and messages are saved locally and will send when you reconnect.</span>
+        </div>
+      )}
       {conversationId && contactSessionId && (
         <>
           <WidgetCallLogs
@@ -280,6 +467,57 @@ export const WidgetChatScreen = () => {
               </AIMessage>
             )
           })}
+          {outbox.map((item) => (
+            <AIMessage from="user" key={item.id}>
+              <AIMessageContent>
+                <span className="text-[10px] font-medium text-primary-foreground/80">
+                  You
+                </span>
+                <AIResponse>{item.text}</AIResponse>
+                <div className="mt-1 flex items-center justify-end gap-1.5 text-[10px] text-primary-foreground/90">
+                  {item.status === "pending" && (
+                    <span className="inline-flex items-center gap-1 opacity-90">
+                      <ClockIcon className="size-2.5" />
+                      Sending…
+                    </span>
+                  )}
+                  {item.status === "retrying" && (
+                    <span className="inline-flex items-center gap-1 opacity-95">
+                      <RotateCwIcon className="size-2.5 animate-spin" />
+                      Retrying ({item.attempts}/{MAX_DELIVERY_RETRIES})…
+                    </span>
+                  )}
+                  {item.status === "sent" && (
+                    <span className="inline-flex items-center gap-1 opacity-90">
+                      <CheckIcon className="size-2.5" />
+                      Sent
+                    </span>
+                  )}
+                  {item.status === "failed" && (
+                    <span className="inline-flex items-center gap-1.5">
+                      <AlertCircleIcon className="size-2.5" />
+                      <span>Failed</span>
+                      <button
+                        type="button"
+                        className="underline hover:opacity-80"
+                        onClick={() => handleRetryOutbox(item.id)}
+                      >
+                        Retry
+                      </button>
+                      <button
+                        type="button"
+                        aria-label="Dismiss failed message"
+                        className="opacity-80 hover:opacity-100"
+                        onClick={() => handleDismissOutbox(item.id)}
+                      >
+                        <XIcon className="size-2.5" />
+                      </button>
+                    </span>
+                  )}
+                </div>
+              </AIMessageContent>
+            </AIMessage>
+          ))}
           {isSending && (
             <AIMessage from="assistant">
               <AIMessageContent>

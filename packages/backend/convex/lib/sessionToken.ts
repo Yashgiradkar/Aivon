@@ -49,12 +49,22 @@ function fromBase64Url(b64: string): string {
 }
 
 function resolveSecret(customSecret?: string): string {
-  return (
+  const configured =
     customSecret ||
     process.env.SESSION_HMAC_SECRET ||
-    process.env.CLERK_SECRET_KEY ||
-    "aivon-session-hmac-sha256-default-key-v1"
-  );
+    process.env.CLERK_SECRET_KEY;
+
+  if (configured) {
+    return configured;
+  }
+
+  if (process.env.NODE_ENV === "production") {
+    throw new Error(
+      "[SessionToken] SESSION_HMAC_SECRET must be configured in production.",
+    );
+  }
+
+  return "aivon-session-hmac-sha256-default-key-v1";
 }
 
 /**

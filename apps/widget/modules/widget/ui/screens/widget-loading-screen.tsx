@@ -47,6 +47,12 @@ export const WidgetLoadingScreen = ({
   const contactSessionToken = useAtomValue(
     contactSessionTokenAtomFamily(organizationId || "")
   );
+  const setContactSessionToken = useSetAtom(
+    contactSessionTokenAtomFamily(organizationId || "")
+  );
+  const setContactSessionId = useSetAtom(
+    contactSessionIdAtomFamily(organizationId || "")
+  );
 
   // Step 1: Validate organization
   const validateOrganization = useAction(api.public.organizations.validate);
@@ -87,14 +93,26 @@ export const WidgetLoadingScreen = ({
     setLoadingMessage,
   ]);
 
-  // Step 2: Validate session (if exists)
+  // Step 2: Validate session (if exists) and rotate ephemeral in-memory token
   const validateContactSession = useMutation(api.public.contactSessions.validate);
+  const issueSignedToken = useMutation(api.public.contactSessions.issueSignedToken);
   useEffect(() => {
     if (step !== "session") return;
 
     setLoadingMessage("Checking existing session...");
 
+    // Purge any legacy persisted session tokens left in localStorage from older versions
+    if (typeof window !== "undefined" && organizationId) {
+      try {
+        window.localStorage.removeItem(`echo_contact_session_token_${organizationId}`);
+        window.localStorage.removeItem(`aivon_contact_session_token_${organizationId}`);
+      } catch {
+        // Ignore storage errors in restricted iframes
+      }
+    }
+
     if (!contactSessionId) {
+      setContactSessionToken(null);
       setSessionValid(false);
       setStep("settings");
       return;
@@ -107,11 +125,28 @@ export const WidgetLoadingScreen = ({
       sessionToken: contactSessionToken || undefined,
       organizationId: organizationId || undefined,
     })
-      .then((result) => {
-        setSessionValid(result.valid);
+      .then(async (result) => {
+        if (result.valid) {
+          // Ensure a fresh signed token is held in memory only (never localStorage)
+          try {
+            const refreshed = await issueSignedToken({ contactSessionId });
+            if (refreshed?.sessionToken) {
+              setContactSessionToken(refreshed.sessionToken);
+            }
+          } catch {
+            // Non-fatal: server will still enforce DB session validity
+          }
+          setSessionValid(true);
+        } else {
+          // Clear stale/expired session ID and in-memory token on logout/expiry
+          setContactSessionToken(null);
+          setContactSessionId(null);
+          setSessionValid(false);
+        }
         setStep("settings");
       })
       .catch(() => {
+        setContactSessionToken(null);
         setSessionValid(false);
         setStep("settings");
       });
@@ -121,6 +156,9 @@ export const WidgetLoadingScreen = ({
     contactSessionToken,
     organizationId,
     validateContactSession,
+    issueSignedToken,
+    setContactSessionToken,
+    setContactSessionId,
     setLoadingMessage,
   ]);
 

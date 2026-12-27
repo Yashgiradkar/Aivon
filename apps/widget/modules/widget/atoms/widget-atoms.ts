@@ -9,8 +9,14 @@ export const organizationIdAtom = atom<string | null>(null);
 export const contactSessionIdAtomFamily = atomFamily((organizationId: string) => {
   return atomWithStorage<Id<"contactSessions"> | null>(`${CONTACT_SESSION_KEY}_${organizationId}`, null)
 });
-export const contactSessionTokenAtomFamily = atomFamily((organizationId: string) => {
-  return atomWithStorage<string | null>(`${CONTACT_SESSION_KEY}_token_${organizationId}`, null)
+/**
+ * SECURITY: Keep HMAC-SHA256 signed session tokens in browser memory ONLY.
+ * Never persist signed tokens/JWTs in localStorage, sessionStorage, URLs, or logs.
+ * On reload, WidgetLoadingScreen validates contactSessionId against Convex and
+ * requests a fresh ephemeral signed token into memory via issueSignedToken.
+ */
+export const contactSessionTokenAtomFamily = atomFamily((_organizationId: string) => {
+  return atom<string | null>(null);
 });
 export const errorMessageAtom = atom<string | null>(null);
 export const loadingMessageAtom = atom<string | null>(null);

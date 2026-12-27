@@ -8,6 +8,7 @@ export interface TenantCorpusChunk {
   title: string;
   text: string;
   order: number;
+  metadata?: Record<string, unknown>;
 }
 
 /**
@@ -71,6 +72,7 @@ export const getTenantCorpus = internalQuery({
                     title: entry.title || "Knowledge Document",
                     text: chunk.text,
                     order: chunk.order,
+                    metadata: entry.metadata as Record<string, unknown> | undefined,
                   });
                 }
               }

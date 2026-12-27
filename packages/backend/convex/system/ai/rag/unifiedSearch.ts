@@ -8,6 +8,12 @@ import { rerankSearchResults } from "./reranker";
 import { MultiTenantRetrievalCache } from "../cache/retrievalCache";
 import { logAIOperation } from "../observability/logger";
 import { ModerationPipeline } from "../security";
+import {
+  ConflictAnalysisResult,
+  detectAndResolveConflicts,
+  DocumentGovernanceMetadata,
+  extractGovernanceMetadata,
+} from "./conflictResolver";
 
 export interface EvidenceItem {
   evidenceId: string;
@@ -20,6 +26,7 @@ export interface EvidenceItem {
   score: number;
   text: string;
   retrievalSource?: "dense" | "bm25" | "hybrid_rrf";
+  governanceMetadata?: DocumentGovernanceMetadata;
 }
 
 export interface UnifiedSearchResult {
@@ -33,6 +40,7 @@ export interface UnifiedSearchResult {
   fusedCount: number;
   fallbackUsed: boolean;
   fallbackReason?: string;
+  conflictAnalysis?: ConflictAnalysisResult;
 }
 
 export function detectQueryIntent(query: string): "table_lookup" | "chart_metrics" | "prose" {
@@ -385,19 +393,37 @@ export async function executeUnifiedRetrieval(
       score: entry.score,
       text,
       retrievalSource: entry.retrievalSource,
+      governanceMetadata: extractGovernanceMetadata(text),
     };
   });
+
+  // 6b. Deterministic Conflict Detection & Resolution across retrieved documents
+  const conflictAnalysis = detectAndResolveConflicts(
+    evidenceItems.map((e) => ({
+      evidenceId: e.evidenceId,
+      sourceDoc: e.sourceDoc,
+      text: e.text,
+      score: e.score,
+      pageNumber: e.pageNumber,
+      section: e.section,
+      chunkId: e.chunkId,
+      metadata: e.governanceMetadata,
+    })),
+  );
 
   const contextTitles = evidenceItems.map((e) => e.sourceDoc);
 
   const formattedEvidenceText = evidenceItems
-    .map(
-      (e) =>
-        `[Evidence ${e.evidenceId}] (Source: "${e.sourceDoc}"${e.pageNumber ? `, Page: ${e.pageNumber}` : ""}${e.section ? `, Section: "${e.section}"` : ""}${e.chunkId ? `, Chunk: "${e.chunkId}"` : ""}, Type: ${e.contentType}, Retrieval: ${e.retrievalSource}):\n${e.text}`
-    )
+    .map((e) => {
+      const gov = e.governanceMetadata;
+      const govTags = gov
+        ? `${gov.status !== "active" ? `, Status: ${gov.status}` : ""}${gov.version ? `, Version: ${gov.version}` : ""}${gov.effectiveDate ? `, Effective: ${gov.effectiveDate}` : ""}${gov.sourcePriorityLabel ? `, Priority: ${gov.sourcePriorityLabel}` : ""}`
+        : "";
+      return `[Evidence ${e.evidenceId}] (Source: "${e.sourceDoc}"${e.pageNumber ? `, Page: ${e.pageNumber}` : ""}${e.section ? `, Section: "${e.section}"` : ""}${e.chunkId ? `, Chunk: "${e.chunkId}"` : ""}, Type: ${e.contentType}, Retrieval: ${e.retrievalSource}${govTags}):\n${e.text}`;
+    })
     .join("\n\n---\n\n");
 
-  const finalResultText = `Retrieved Knowledge Base Evidence:\n\n${formattedEvidenceText}\n\nInstructions: Answer the user's question directly and concisely strictly using the evidence above. Preserve exact figures, units, and conditions. Cite the source document in your answer (e.g. "[Source: ${evidenceItems[0]?.sourceDoc || "Knowledge Base"}]"). If the evidence does not contain the answer, say you do not have that specific information and offer escalation.`;
+  const finalResultText = `Retrieved Knowledge Base Evidence:\n\n${formattedEvidenceText}${conflictAnalysis.guidanceBlock}\n\nInstructions: Answer the user's question directly and concisely strictly using the evidence above. Preserve exact figures, units, and conditions. Cite the source document in your answer (e.g. "[Source: ${evidenceItems[0]?.sourceDoc || "Knowledge Base"}]"). If the evidence does not contain the answer, say you do not have that specific information and offer escalation.`;
 
   // 7. Multi-tenant caching
   MultiTenantRetrievalCache.set(orgId, normalizedQuery, finalResultText, contextTitles);
@@ -436,5 +462,6 @@ export async function executeUnifiedRetrieval(
     fusedCount: candidateList.length,
     fallbackUsed,
     fallbackReason,
+    conflictAnalysis,
   };
 }
