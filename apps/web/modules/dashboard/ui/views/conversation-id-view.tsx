@@ -31,6 +31,7 @@ import { z } from "zod";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { DicebearAvatar } from "@workspace/ui/components/dicebear-avatar";
+import { DictationButton } from "@workspace/ui/components/dictation-button";
 import { ConversationStatusButton } from "../components/conversation-status-button";
 import { ConversationCallLogs } from "../components/conversation-call-logs";
 import { ConversationSourceAttribution } from "../components/conversation-source-attribution";
@@ -326,6 +327,23 @@ export const ConversationIdView = ({
                   <Wand2Icon />
                   {isEnhancing ? "Enhancing..." : "Enhance"}
                 </AIInputButton>
+                <DictationButton
+                  showLabel
+                  disabled={
+                    conversation?.status === "resolved" ||
+                    form.formState.isSubmitting ||
+                    isEnhancing
+                  }
+                  onTranscript={(text) => {
+                    const current = form.getValues("message") ?? "";
+                    const next = current.trim() ? `${current.trimEnd()} ${text}` : text;
+                    form.setValue("message", next, {
+                      shouldValidate: true,
+                      shouldDirty: true,
+                      shouldTouch: true,
+                    });
+                  }}
+                />
               </AIInputTools>
               <AIInputSubmit
                 disabled={

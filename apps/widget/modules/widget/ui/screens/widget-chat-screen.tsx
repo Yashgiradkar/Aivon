@@ -8,7 +8,8 @@ import { useThreadMessages, toUIMessages } from "@convex-dev/agent/react";
 import { WidgetHeader } from "@/modules/widget/ui/components/widget-header";
 import { Button } from "@workspace/ui/components/button";
 import { useAtomValue, useSetAtom } from "jotai";
-import { ArrowLeftIcon, MenuIcon, MicIcon } from "lucide-react";
+import { ArrowLeftIcon, MenuIcon, PhoneCallIcon } from "lucide-react";
+import { DictationButton } from "@workspace/ui/components/dictation-button";
 import { DicebearAvatar } from "@workspace/ui/components/dicebear-avatar";
 import { cn, formatDisplayMessageContent } from "@workspace/ui/lib/utils";
 import { useInfiniteScroll } from "@workspace/ui/hooks/use-infinite-scroll";
@@ -611,6 +612,18 @@ export const WidgetChatScreen = () => {
             />
             <AIInputToolbar>
               <AIInputTools>
+                <DictationButton
+                  disabled={conversation?.status === "resolved" || isLimitReached}
+                  onTranscript={(text) => {
+                    const current = form.getValues("message") ?? "";
+                    const next = current.trim() ? `${current.trimEnd()} ${text}` : text;
+                    form.setValue("message", next, {
+                      shouldValidate: true,
+                      shouldDirty: true,
+                      shouldTouch: true,
+                    });
+                  }}
+                />
                 <Button
                   type="button"
                   size="icon"
@@ -620,10 +633,10 @@ export const WidgetChatScreen = () => {
                     hasVoice ? "text-primary hover:bg-primary/10" : "text-muted-foreground hover:text-foreground"
                   )}
                   onClick={() => setScreen("voice")}
-                  aria-label="Switch to voice chat"
-                  title="Switch to voice chat"
+                  aria-label="Switch to voice call"
+                  title="Switch to voice call"
                 >
-                  <MicIcon className="h-4 w-4" />
+                  <PhoneCallIcon className="h-4 w-4" />
                 </Button>
               </AIInputTools>
               <AIInputSubmit
