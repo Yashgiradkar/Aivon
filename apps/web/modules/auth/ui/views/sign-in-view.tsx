@@ -1,6 +1,6 @@
 "use client";
 
-import { SignIn, useSignIn } from "@clerk/nextjs";
+import { SignIn, useAuth, useSignIn } from "@clerk/nextjs";
 import { Button } from "@workspace/ui/components/button";
 import { ArrowRightIcon, Loader2Icon, SparklesIcon, ShieldCheckIcon } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -15,13 +15,28 @@ export const SignInView = ({
   autoStartDemo?: boolean;
 }) => {
   const { signIn, setActive, isLoaded } = useSignIn();
-  const [isDemoLoading, setIsDemoLoading] = useState(false);
+  const { isSignedIn, isLoaded: isAuthLoaded } = useAuth();
+  const [isDemoLoading, setIsDemoLoading] = useState(
+    Boolean(isDemoUserEnabled && autoStartDemo)
+  );
+  const [demoFailed, setDemoFailed] = useState(false);
   const autoStartedRef = useRef(false);
   const router = useRouter();
+
+  // Prefetch the dashboard route immediately so post-login redirect feels instant
+  useEffect(() => {
+    router.prefetch("/conversations");
+  }, [router]);
 
   const handleDemoSignIn = useCallback(async () => {
     if (!isDemoUserEnabled || !isLoaded || !signIn) return;
 
+    if (isSignedIn) {
+      router.replace("/conversations");
+      return;
+    }
+
+    setDemoFailed(false);
     setIsDemoLoading(true);
     try {
       const res = await fetch("/api/auth/demo", {
@@ -48,30 +63,68 @@ export const SignInView = ({
         });
 
         toast.success("Welcome to Aivon Demo!");
-        router.push("/conversations");
+        router.replace("/conversations");
       } else {
         throw new Error("Sign-in verification incomplete");
       }
     } catch (error: any) {
+      const msg = error?.message || "";
+      if (msg.toLowerCase().includes("already signed in")) {
+        router.replace("/conversations");
+        return;
+      }
+      setDemoFailed(true);
       console.error("[Demo Login Error]:", error);
-      toast.error(error?.message || "Unable to start demo. Please try standard sign-in.");
+      toast.error(msg || "Unable to start demo. Please try standard sign-in.");
     } finally {
       setIsDemoLoading(false);
     }
-  }, [isDemoUserEnabled, isLoaded, signIn, setActive, router]);
+  }, [isDemoUserEnabled, isLoaded, isSignedIn, signIn, setActive, router]);
 
   useEffect(() => {
     if (
       isDemoUserEnabled &&
       autoStartDemo &&
+      isAuthLoaded &&
       isLoaded &&
-      signIn &&
       !autoStartedRef.current
     ) {
-      autoStartedRef.current = true;
-      void handleDemoSignIn();
+      if (isSignedIn) {
+        autoStartedRef.current = true;
+        router.replace("/conversations");
+        return;
+      }
+      if (signIn) {
+        autoStartedRef.current = true;
+        void handleDemoSignIn();
+      }
     }
-  }, [isDemoUserEnabled, autoStartDemo, isLoaded, signIn, handleDemoSignIn]);
+  }, [
+    isDemoUserEnabled,
+    autoStartDemo,
+    isAuthLoaded,
+    isLoaded,
+    isSignedIn,
+    signIn,
+    router,
+    handleDemoSignIn,
+  ]);
+
+  if (isDemoUserEnabled && (isDemoLoading || (autoStartDemo && !demoFailed))) {
+    return (
+      <div className="flex w-full max-w-sm flex-col items-center justify-center rounded-2xl border border-border bg-white p-8 text-center shadow-sm">
+        <div className="flex size-12 items-center justify-center rounded-xl bg-primary/10 text-primary">
+          <Loader2Icon className="size-6 animate-spin" />
+        </div>
+        <h2 className="mt-4 text-lg font-semibold text-foreground">
+          Launching Aivon Demo…
+        </h2>
+        <p className="mt-1 text-xs text-muted-foreground">
+          Preparing your isolated workspace and redirecting to the dashboard.
+        </p>
+      </div>
+    );
+  }
 
   return (
     <div className="flex flex-col items-center gap-y-6 w-full max-w-sm mx-auto">

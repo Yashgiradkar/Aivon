@@ -20,16 +20,7 @@ import { contactSessionIdAtomFamily, contactSessionTokenAtomFamily, errorMessage
 const formSchema = z.object({
   name: z.string().min(1, "Name is required"),
   email: z.string().email("Invalid email address"),
-  phone: z
-    .string()
-    .trim()
-    .refine(
-      (val) => {
-        const digits = val.replace(/\D/g, "");
-        return digits.length >= 7 && digits.length <= 15;
-      },
-      { message: "Enter a valid phone number (7–15 digits)" }
-    ),
+  phone: z.string().optional(),
 });
 
 export const WidgetAuthScreen = () => {

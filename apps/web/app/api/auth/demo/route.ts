@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { isDemoUserEnabled } from "@/lib/demo-config";
 
 const demoAttempts = new Map<string, number[]>();
+const demoUserIdCache = new Map<string, string>();
 
 function isRateLimited(key: string): boolean {
   const now = Date.now();
@@ -40,27 +41,35 @@ export async function POST(req: Request) {
       );
     }
 
-    const usersRes = await fetch(
-      `https://api.clerk.com/v1/users?email_address=${encodeURIComponent(demoUserEmail)}&limit=1`,
-      {
-        headers: {
-          Authorization: `Bearer ${clerkSecretKey}`,
-          "Content-Type": "application/json",
+    const cacheKey = `${demoUserEmail}:${demoOrganizationId}`;
+    let demoUserId = demoUserIdCache.get(cacheKey);
+
+    if (!demoUserId) {
+      const usersRes = await fetch(
+        `https://api.clerk.com/v1/users?email_address=${encodeURIComponent(demoUserEmail)}&limit=1`,
+        {
+          headers: {
+            Authorization: `Bearer ${clerkSecretKey}`,
+            "Content-Type": "application/json",
+          },
         },
-      },
-    );
-
-    if (!usersRes.ok) {
-      return NextResponse.json({ error: `Clerk user lookup failed (${usersRes.status}).` }, { status: 503 });
-    }
-
-    const users = await usersRes.json();
-    const demoUser = Array.isArray(users) ? users[0] : users?.data?.[0];
-    if (!demoUser?.id) {
-      return NextResponse.json(
-        { error: `No Clerk user found for DEMO_USER_EMAIL (${demoUserEmail}). Create or invite this user in your Clerk dashboard.` },
-        { status: 404 },
       );
+
+      if (!usersRes.ok) {
+        return NextResponse.json({ error: `Clerk user lookup failed (${usersRes.status}).` }, { status: 503 });
+      }
+
+      const users = await usersRes.json();
+      const demoUser = Array.isArray(users) ? users[0] : users?.data?.[0];
+      if (!demoUser?.id) {
+        return NextResponse.json(
+          { error: `No Clerk user found for DEMO_USER_EMAIL (${demoUserEmail}). Create or invite this user in your Clerk dashboard.` },
+          { status: 404 },
+        );
+      }
+
+      demoUserId = String(demoUser.id);
+      demoUserIdCache.set(cacheKey, demoUserId);
     }
 
     const tokenRes = await fetch("https://api.clerk.com/v1/sign_in_tokens", {
@@ -70,7 +79,7 @@ export async function POST(req: Request) {
         "Content-Type": "application/json",
       },
       body: JSON.stringify({
-        user_id: demoUser.id,
+        user_id: demoUserId,
         expires_in_seconds: 300,
       }),
     });

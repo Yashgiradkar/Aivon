@@ -43,7 +43,16 @@ export const getVapiSecrets = action({
       return null;
     }
 
-    const secret = await getSecretValue(secretName);
+    let secret;
+    try {
+      secret = await getSecretValue(secretName);
+    } catch (err) {
+      console.warn(
+        `[public.secrets.getVapiSecrets] Secret unavailable for org ${organizationId}:`,
+        err instanceof Error ? err.name : "UnknownError",
+      );
+      return null;
+    }
 
     const secretData = parseSecretString<{
       privateApiKey: string;

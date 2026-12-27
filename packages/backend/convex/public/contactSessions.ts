@@ -54,12 +54,6 @@ export const create = mutation({
     const email = args.email.trim().toLowerCase();
     const organizationId = args.organizationId.trim();
     const normalizedPhone = normalizePhoneNumber(args.phone);
-    if (args.phone && args.phone.trim().length > 0 && !normalizedPhone) {
-      throw new ConvexError({
-        code: "BAD_REQUEST",
-        message: "Please enter a valid phone number (7–15 digits).",
-      });
-    }
     if (
       !name ||
       name.length > 120 ||
