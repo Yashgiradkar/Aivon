@@ -211,6 +211,7 @@ export class TravelWorkflowManager {
             organizationId: "org_travel",
             travelSessionId: "session_mock" as any,
             optionId: chosen.id,
+            resolvedOption: chosen,
             passengers: slots.passengers || [{ name: "Primary Passenger", age: 30, gender: "Adult" }],
             idempotencyKey: `book_${chosen.id}_${slots.travelDate}_${referenceMs}`,
             confirmedByCustomer: true,

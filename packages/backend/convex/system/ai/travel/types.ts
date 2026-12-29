@@ -39,6 +39,12 @@ export interface TravelSlots {
   preference?: string;
 }
 
+export type TravelDataSource =
+  | "duffel_sandbox"
+  | "rapidapi_irctc"
+  | "fallback_snapshot"
+  | "llm_estimate";
+
 export interface TravelOption {
   id: string;
   transportMode: TransportMode;
@@ -58,6 +64,10 @@ export interface TravelOption {
   seatClass: string;
   stops: number;
   isRecommended?: boolean;
+  source?: TravelDataSource;
+  externalOfferId?: string;
+  cached?: boolean;
+  baggageAllowance?: string;
 }
 
 export interface TravelSearchParams {
@@ -83,12 +93,17 @@ export interface BookingResult {
 
 export interface TravelProviderInterface {
   search(params: TravelSearchParams): Promise<TravelOption[]>;
-  getOptionDetails(optionId: string): Promise<TravelOption | null>;
-  calculateFare(optionId: string, passengerCount: number): Promise<{ baseFare: number; taxes: number; totalFare: number }>;
+  getOptionDetails(optionId: string, knownOptions?: TravelOption[]): Promise<TravelOption | null>;
+  calculateFare(
+    optionId: string,
+    passengerCount: number,
+    resolvedOption?: TravelOption,
+  ): Promise<{ baseFare: number; taxes: number; totalFare: number }>;
   initiateBooking(params: {
     organizationId: string;
     travelSessionId: Id<"travelSessions">;
     optionId: string;
+    resolvedOption?: TravelOption;
     passengers: Passenger[];
     idempotencyKey: string;
     confirmedByCustomer: boolean;
@@ -104,4 +119,53 @@ export interface TravelTurnResult {
   confirmationRequired: boolean;
   bookingResult?: BookingResult;
   suggestedQuickReplies?: string[];
+  hotels?: HotelOption[];
+  places?: PlaceToVisit[];
+  itinerary?: TravelItinerary;
+}
+
+export interface HotelOption {
+  id: string;
+  name: string;
+  area: string;
+  city: string;
+  rating: number;
+  pricePerNight: number;
+  currency: string;
+  distanceFromCenter: string;
+  amenities: string[];
+  isRecommended?: boolean;
+}
+
+export interface PlaceToVisit {
+  id: string;
+  name: string;
+  city: string;
+  category: string;
+  description: string;
+  bestTimeToVisit: string;
+  estimatedDuration: string;
+  entryFee: string;
+}
+
+export interface ItineraryDay {
+  day: number;
+  title: string;
+  morning: string;
+  afternoon: string;
+  evening: string;
+  tips: string;
+}
+
+export interface TravelItinerary {
+  title: string;
+  destination: string;
+  totalDays: number;
+  estimatedBudget?: string;
+  days: ItineraryDay[];
+}
+
+export interface TravelChatMessage {
+  role: "user" | "assistant";
+  content: string;
 }

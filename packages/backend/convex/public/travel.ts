@@ -1,10 +1,21 @@
 import { ConvexError, v } from "convex/values";
-import { mutation, query } from "../_generated/server";
+import { action, mutation, query } from "../_generated/server";
 import { internal } from "../_generated/api";
-import { TravelWorkflowManager } from "../system/ai/travel/workflow";
+import { runTravelAgentTurn } from "../system/ai/travel/agent";
+import { getDuffelSeatMap, DuffelSeatOption } from "../system/ai/travel/duffel";
+import { generateMockTrainBookingDetails } from "../system/ai/travel/irctc";
 import { travelProvider } from "../system/ai/travel/provider";
 import { SUPPORTED_LOCATIONS } from "../system/ai/travel/normalizer";
-import { TravelOption, TravelSlots, TravelWorkflowState } from "../system/ai/travel/types";
+import {
+  HotelOption,
+  PlaceToVisit,
+  TravelChatMessage,
+  TravelItinerary,
+  TravelOption,
+  TravelSlots,
+  TravelTurnResult,
+  TravelWorkflowState,
+} from "../system/ai/travel/types";
 import {
   countEventsInWindow,
   generateUnpredictableToken,
@@ -14,7 +25,6 @@ import {
   MAX_SPOKEN_TURN_LENGTH,
   TRAVEL_SESSION_CREATE_MAX,
   TRAVEL_SESSION_CREATE_WINDOW_MS,
-  TRAVEL_TURN_MAX_REQUESTS,
   TRAVEL_TURN_WINDOW_MS,
 } from "../lib/requestSecurity";
 import { sanitizeUserInput } from "../system/ai/security";
@@ -46,6 +56,40 @@ export const getSession = query({
       return null;
     }
     return session;
+  },
+});
+
+export const listSessions = query({
+  args: {
+    organizationId: v.string(),
+    limit: v.optional(v.number()),
+  },
+  handler: async (ctx, args) => {
+    const organizationId = args.organizationId.trim();
+    if (!isConfiguredTravelOrganization(organizationId)) {
+      return [];
+    }
+    const maxItems = Math.min(25, Math.max(1, args.limit ?? 15));
+    const sessions = await ctx.db
+      .query("travelSessions")
+      .withIndex("by_organization_id", (q) =>
+        q.eq("organizationId", organizationId),
+      )
+      .order("desc")
+      .take(maxItems);
+
+    return sessions.map((s) => ({
+      _id: s._id,
+      sessionToken: s.sessionToken,
+      status: s.status,
+      origin: s.extractedSlots.origin,
+      destination: s.extractedSlots.destination,
+      travelDate: s.extractedSlots.travelDate,
+      bookingReference: s.bookingReference,
+      lastSpokenTurn: s.lastSpokenTurn,
+      lastActiveAt: s.lastActiveAt,
+      createdAt: s.createdAt,
+    }));
   },
 });
 
@@ -132,46 +176,44 @@ export const createOrGetSession = mutation({
   },
 });
 
-export const processSpokenTurn = mutation({
+export const getSeatMap = action({
+  args: {
+    offerId: v.string(),
+  },
+  handler: async (_ctx, args): Promise<DuffelSeatOption[]> => {
+    const seats = await getDuffelSeatMap(args.offerId);
+    return seats || [];
+  },
+});
+
+export const processSpokenTurn = action({
   args: {
     sessionToken: v.string(),
     spokenText: v.string(),
   },
-  handler: async (ctx, args) => {
+  handler: async (
+    ctx,
+    args,
+  ): Promise<{
+    spokenResponse: string;
+    voiceSummary: string;
+    nextState: TravelWorkflowState;
+    slots: TravelSlots;
+    options: TravelOption[];
+    selectedOption: TravelOption | undefined;
+    hotels: HotelOption[];
+    places: PlaceToVisit[];
+    itinerary: TravelItinerary | undefined;
+    confirmationRequired: boolean;
+    bookingResult: TravelTurnResult["bookingResult"];
+    bookingReference: string | undefined;
+    suggestedQuickReplies: string[] | undefined;
+  }> => {
     const now = Date.now();
-    const session = await ctx.db
-      .query("travelSessions")
-      .withIndex("by_session_token", (q) => q.eq("sessionToken", args.sessionToken))
-      .first();
-
-    if (!session) {
-      throw new ConvexError({
-        code: "NOT_FOUND",
-        message: "Travel session not found or has expired.",
-      });
-    }
-
-    if (now - session.lastActiveAt > TRAVEL_SESSION_TTL_MS) {
-      throw new ConvexError({
-        code: "UNAUTHORIZED",
-        message: "Travel session expired",
-      });
-    }
-
-    const turnLimit = await ctx.runMutation(
-      internal.system.rateLimits.checkKeyedWindow,
-      {
-        key: `travel_turn:${session._id}`,
-        maxRequests: TRAVEL_TURN_MAX_REQUESTS,
-        windowMs: TRAVEL_TURN_WINDOW_MS,
-      },
-    );
-    if (!turnLimit.allowed) {
-      throw new ConvexError({
-        code: "RATE_LIMITED",
-        message: "Too many travel requests. Please wait and try again.",
-      });
-    }
+    const session = await ctx.runMutation(internal.system.travel.prepareTurn, {
+      sessionToken: args.sessionToken,
+      now,
+    });
 
     const spoken = sanitizeUserInput(args.spokenText, MAX_SPOKEN_TURN_LENGTH);
     if (!spoken.sanitizedText) {
@@ -189,37 +231,130 @@ export const processSpokenTurn = mutation({
       session.selectedOption,
       undefined,
     );
+    const existingHotels: HotelOption[] = parseJsonField(
+      session.hotelResults,
+      [],
+    );
+    const existingPlaces: PlaceToVisit[] = parseJsonField(
+      session.placesResults,
+      [],
+    );
+    const existingItinerary: TravelItinerary | undefined = parseJsonField(
+      session.itinerary,
+      undefined,
+    );
+    const conversationHistory: TravelChatMessage[] = parseJsonField(
+      session.conversationHistory,
+      [],
+    );
 
-    // Process turn through multi-turn workflow
-    const turnResult = await TravelWorkflowManager.processTurn({
+    const turnResult = await runTravelAgentTurn({
+      organizationId: session.organizationId,
+      sessionId: session._id,
       spokenText: spoken.sanitizedText,
       currentState: session.status as TravelWorkflowState,
       currentSlots: session.extractedSlots as TravelSlots,
       availableOptions,
       selectedOption,
+      existingHotels,
+      existingPlaces,
+      existingItinerary,
+      existingBookingReference: session.bookingReference,
+      conversationHistory,
       referenceMs: now,
+      cache: {
+        get: async (cacheKey) => {
+          const hit = await ctx.runQuery(
+            internal.system.travel.getSearchCache,
+            { cacheKey, now },
+          );
+          if (!hit) return null;
+          return { provider: hit.provider, payload: hit.payload };
+        },
+        set: async ({ cacheKey, provider, payload, ttlMs }) => {
+          await ctx.runMutation(internal.system.travel.setSearchCache, {
+            cacheKey,
+            provider,
+            payload,
+            ttlMs,
+            now,
+          });
+        },
+      },
+      persistBooking: async ({ option, bookingResult, travelDate, idempotencyKey }) => {
+        const persisted = await ctx.runMutation(
+          internal.system.travel.recordBooking,
+          {
+            sessionId: session._id,
+            organizationId: session.organizationId,
+            bookingReference: bookingResult.bookingReference,
+            transportMode: option.transportMode,
+            origin: option.origin,
+            originCode: option.originCode,
+            destination: option.destination,
+            destinationCode: option.destinationCode,
+            travelDate,
+            departureTime: option.departureTime,
+            arrivalTime: option.arrivalTime,
+            serviceName: option.serviceName,
+            serviceNumber: option.serviceNumber,
+            fare: bookingResult.totalFare,
+            currency: option.currency,
+            passengers: bookingResult.passengers.map((p) => ({
+              name: p.name,
+              age: p.age || 28,
+              gender: p.gender || "Not specified",
+              seatNumber: p.seatNumber,
+              status: "CONFIRMED",
+            })),
+            idempotencyKey,
+            source: option.source,
+            now,
+          },
+        );
+        return {
+          bookingReference: persisted.bookingReference,
+          totalFare: persisted.totalFare,
+          passengers: persisted.passengers,
+          confirmedAt: persisted.confirmedAt,
+        };
+      },
     });
 
-    // Update persisted workflow state in Convex
-    await ctx.db.patch(session._id, {
-      status: turnResult.nextState,
-      extractedSlots: turnResult.updatedSlots,
-      searchResults: turnResult.options ? JSON.stringify(turnResult.options) : session.searchResults,
-      selectedOption: turnResult.selectedOption ? JSON.stringify(turnResult.selectedOption) : session.selectedOption,
+    // Update persisted workflow & concierge state in Convex
+    await ctx.runMutation(internal.system.travel.persistTurnResult, {
+      sessionId: session._id,
+      nextState: turnResult.nextState,
+      updatedSlots: turnResult.updatedSlots,
+      searchResults: JSON.stringify(turnResult.options),
+      selectedOption: turnResult.selectedOption
+        ? JSON.stringify(turnResult.selectedOption)
+        : undefined,
+      hotelResults: JSON.stringify(turnResult.hotels),
+      placesResults: JSON.stringify(turnResult.places),
+      itinerary: turnResult.itinerary
+        ? JSON.stringify(turnResult.itinerary)
+        : undefined,
+      conversationHistory: JSON.stringify(turnResult.updatedHistory),
+      bookingReference: turnResult.bookingReference,
       confirmationRequired: turnResult.confirmationRequired,
       lastSpokenTurn: spoken.sanitizedText,
-      lastActiveAt: now,
-      updatedAt: now,
+      now,
     });
 
     return {
       spokenResponse: turnResult.spokenResponse,
+      voiceSummary: turnResult.voiceSummary,
       nextState: turnResult.nextState,
       slots: turnResult.updatedSlots,
-      options: turnResult.options || availableOptions,
-      selectedOption: turnResult.selectedOption || selectedOption,
+      options: turnResult.options,
+      selectedOption: turnResult.selectedOption,
+      hotels: turnResult.hotels,
+      places: turnResult.places,
+      itinerary: turnResult.itinerary,
       confirmationRequired: turnResult.confirmationRequired,
       bookingResult: turnResult.bookingResult,
+      bookingReference: turnResult.bookingReference,
       suggestedQuickReplies: turnResult.suggestedQuickReplies,
     };
   },
@@ -346,15 +481,42 @@ export const confirmBooking = mutation({
       };
     }
 
-    // 3. Execute booking via travel provider
-    const bookingResult = await travelProvider.initiateBooking({
-      organizationId: session.organizationId,
-      travelSessionId: session._id,
-      optionId: selectedOption.id,
-      passengers: args.passengers,
-      idempotencyKey: tenantIdempotencyKey,
-      confirmedByCustomer: true,
-    });
+    // 3. Execute booking in mutation-safe mode (trains get 10-digit PNR + coach/berth;
+    //    for live Duffel Sandbox POST /air/orders, confirm via the conversational agent action).
+    let bookingResult;
+    if (selectedOption.transportMode === "train") {
+      const { pnr, coachBerth } = generateMockTrainBookingDetails(
+        tenantIdempotencyKey,
+      );
+      const fareCalc = await travelProvider.calculateFare(
+        selectedOption.id,
+        args.passengers.length,
+        selectedOption,
+      );
+      bookingResult = {
+        success: true,
+        bookingReference: pnr,
+        status: "confirmed" as const,
+        option: selectedOption,
+        passengers: args.passengers.map((p, idx) => ({
+          ...p,
+          seatNumber: idx === 0 ? coachBerth : `B1-${40 + idx}`,
+          status: "CONFIRMED",
+        })),
+        totalFare: fareCalc.totalFare,
+        confirmedAt: now,
+      };
+    } else {
+      bookingResult = await travelProvider.initiateBooking({
+        organizationId: session.organizationId,
+        travelSessionId: session._id,
+        optionId: selectedOption.id,
+        resolvedOption: selectedOption,
+        passengers: args.passengers,
+        idempotencyKey: tenantIdempotencyKey,
+        confirmedByCustomer: true,
+      });
+    }
 
     if (!bookingResult.success) {
       throw new ConvexError({

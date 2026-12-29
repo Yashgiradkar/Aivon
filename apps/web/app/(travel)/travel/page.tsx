@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useState, useEffect, useRef, useCallback } from "react";
-import { useMutation, useQuery } from "convex/react";
+import { useAction, useMutation, useQuery } from "convex/react";
 import { api } from "@workspace/backend/_generated/api";
 import {
   Mic,
@@ -25,6 +25,13 @@ import {
   Luggage,
   Users,
   Compass,
+  Hotel,
+  Star,
+  Landmark,
+  CalendarDays,
+  History,
+  Plus,
+  X,
 } from "lucide-react";
 
 export type VoiceState =
@@ -35,12 +42,15 @@ interface Message {
   role: "user" | "assistant";
   text: string;
   timestamp: string;
+  suggestions?: string[];
 }
+
+type WorkspaceTab = "transport" | "hotels" | "places" | "itinerary";
 
 export default function TravelVoiceAgentPage() {
   // Convex mutations & queries
   const createOrGetSession = useMutation(api.public.travel.createOrGetSession);
-  const processSpokenTurn = useMutation(api.public.travel.processSpokenTurn);
+  const processSpokenTurn = useAction(api.public.travel.processSpokenTurn);
   const confirmBookingMutation = useMutation(api.public.travel.confirmBooking);
   const cancelSessionMutation = useMutation(api.public.travel.cancelSession);
   const availableLocations = useQuery(api.public.travel.getAvailableLocations);
@@ -53,10 +63,25 @@ export default function TravelVoiceAgentPage() {
   const [voiceState, setVoiceState] = useState<VoiceState>("idle");
   const [isMuted, setIsMuted] = useState<boolean>(false);
   const [textInput, setTextInput] = useState<string>("");
+  const [showHistory, setShowHistory] = useState<boolean>(false);
+  const [activeTab, setActiveTab] = useState<WorkspaceTab>("transport");
+
+  const travelOrgId =
+    process.env.NEXT_PUBLIC_TRAVEL_ORGANIZATION_ID ||
+    process.env.NEXT_PUBLIC_DEMO_ORGANIZATION_ID ||
+    "";
+  const sessionHistory = useQuery(
+    api.public.travel.listSessions,
+    travelOrgId ? { organizationId: travelOrgId, limit: 20 } : "skip",
+  );
 
   // Travel Data
   const [options, setOptions] = useState<any[]>([]);
   const [selectedOption, setSelectedOption] = useState<any | null>(null);
+  const [travelSlots, setTravelSlots] = useState<any>({});
+  const [hotels, setHotels] = useState<any[]>([]);
+  const [places, setPlaces] = useState<any[]>([]);
+  const [itinerary, setItinerary] = useState<any | null>(null);
   const [confirmationRequired, setConfirmationRequired] =
     useState<boolean>(false);
   const [bookingConfirmed, setBookingConfirmed] = useState<any | null>(null);
@@ -72,36 +97,173 @@ export default function TravelVoiceAgentPage() {
   const currentUtteranceRef = useRef<SpeechSynthesisUtterance | null>(null);
   const transcriptScrollRef = useRef<HTMLDivElement>(null);
 
-  // Initialize travel session on mount
-  useEffect(() => {
-    const organizationId =
+  // Helper to compute contextual quick-reply suggestions from loaded session state
+  const deriveContextualSuggestions = useCallback(
+    (data: {
+      slots?: any;
+      hotels?: any[];
+      places?: any[];
+      itinerary?: any | null;
+      options?: any[];
+      selectedOption?: any | null;
+    }): string[] => {
+      const city =
+        data.slots?.destination ||
+        data.selectedOption?.destination ||
+        data.hotels?.[0]?.city ||
+        data.places?.[0]?.city ||
+        data.itinerary?.destination;
+
+      if (city) {
+        const list: string[] = [];
+        if (!data.itinerary) {
+          list.push(`Create a 2-day itinerary for ${city}`);
+        }
+        if (!data.hotels || data.hotels.length === 0) {
+          list.push(`Find nearby hotels in ${city}`);
+        } else {
+          list.push(`Compare top hotels in ${city}`);
+        }
+        if (!data.places || data.places.length === 0) {
+          list.push(`Places to visit in ${city}`);
+        } else {
+          list.push(`Best local food in ${city}`);
+        }
+        list.push(`How to reach ${city}`);
+        return list.slice(0, 4);
+      }
+
+      if (data.options && data.options.length > 0) {
+        return ["Select option 1", "Select option 2", "Compare fares"];
+      }
+
+      return [
+        "Travel from Nagpur to Mumbai tomorrow morning",
+        "Find trains from Mumbai to Pune",
+        "Places to visit in Shillong",
+      ];
+    },
+    [],
+  );
+
+  // Initialize or recover travel session
+  const getTravelOrganizationId = useCallback(
+    () =>
       process.env.NEXT_PUBLIC_TRAVEL_ORGANIZATION_ID ||
       process.env.NEXT_PUBLIC_DEMO_ORGANIZATION_ID ||
-      "";
-    const existingToken = localStorage.getItem("aivon_travel_session") || undefined;
+      "",
+    [],
+  );
 
-    createOrGetSession({
-      organizationId,
-      sessionToken: existingToken,
-    })
-      .then((session) => {
-        if (!session) return;
+  const initializeSession = useCallback(
+    async (options?: { forceNew?: boolean }) => {
+      const organizationId = getTravelOrganizationId();
+      if (!organizationId) {
+        console.warn(
+          "Missing NEXT_PUBLIC_TRAVEL_ORGANIZATION_ID or NEXT_PUBLIC_DEMO_ORGANIZATION_ID",
+        );
+        return null;
+      }
+
+      const existingToken = options?.forceNew
+        ? undefined
+        : localStorage.getItem("aivon_travel_session") || undefined;
+
+      try {
+        const session = await createOrGetSession({
+          organizationId,
+          sessionToken: existingToken,
+        });
+        if (!session) return null;
         localStorage.setItem("aivon_travel_session", session.sessionToken);
         setSessionToken(session.sessionToken);
         setWorkflowState(session.status);
+        setTravelSlots(session.extractedSlots || {});
         try {
-          if (session.searchResults) {
-            setOptions(JSON.parse(session.searchResults));
-          }
-          if (session.selectedOption) {
-            setSelectedOption(JSON.parse(session.selectedOption));
+          const loadedOptions = session.searchResults
+            ? JSON.parse(session.searchResults)
+            : [];
+          const loadedSelected = session.selectedOption
+            ? JSON.parse(session.selectedOption)
+            : null;
+          const loadedHotels = session.hotelResults
+            ? JSON.parse(session.hotelResults)
+            : [];
+          const loadedPlaces = session.placesResults
+            ? JSON.parse(session.placesResults)
+            : [];
+          const loadedItinerary = session.itinerary
+            ? JSON.parse(session.itinerary)
+            : null;
+          setOptions(loadedOptions);
+          setSelectedOption(loadedSelected);
+          setHotels(loadedHotels);
+          setPlaces(loadedPlaces);
+          setItinerary(loadedItinerary);
+          setQuickReplies(
+            deriveContextualSuggestions({
+              slots: session.extractedSlots,
+              hotels: loadedHotels,
+              places: loadedPlaces,
+              itinerary: loadedItinerary,
+              options: loadedOptions,
+              selectedOption: loadedSelected,
+            }),
+          );
+          if (session.conversationHistory) {
+            const parsedHistory = JSON.parse(session.conversationHistory);
+            if (Array.isArray(parsedHistory) && parsedHistory.length > 0) {
+              setMessages(
+                parsedHistory.map((m: any, i: number) => ({
+                  id: `hist_${i}_${session.lastActiveAt}`,
+                  role: m.role === "user" ? "user" : "assistant",
+                  text: String(m.content || ""),
+                  timestamp: new Date(session.lastActiveAt).toLocaleTimeString(
+                    [],
+                    { hour: "2-digit", minute: "2-digit" },
+                  ),
+                })),
+              );
+            }
           }
         } catch {
           setOptions([]);
           setSelectedOption(null);
+          setHotels([]);
+          setPlaces([]);
+          setItinerary(null);
         }
-      })
-      .catch((err) => console.warn("Failed to load initial session:", err));
+        return session.sessionToken;
+      } catch (err: any) {
+        const code = err?.data?.code;
+        if (existingToken && code === "UNAUTHORIZED") {
+          localStorage.removeItem("aivon_travel_session");
+          const freshSession = await createOrGetSession({
+            organizationId,
+            sessionToken: undefined,
+          });
+          if (!freshSession) return null;
+          localStorage.setItem(
+            "aivon_travel_session",
+            freshSession.sessionToken,
+          );
+          setSessionToken(freshSession.sessionToken);
+          setWorkflowState(freshSession.status);
+          setOptions([]);
+          setSelectedOption(null);
+          return freshSession.sessionToken;
+        }
+        throw err;
+      }
+    },
+    [createOrGetSession, getTravelOrganizationId],
+  );
+
+  // Initialize travel session on mount
+  useEffect(() => {
+    initializeSession().catch((err) =>
+      console.warn("Failed to load initial session:", err),
+    );
 
     // Initialize speech synthesis
     if (typeof window !== "undefined" && "speechSynthesis" in window) {
@@ -120,7 +282,7 @@ export default function TravelVoiceAgentPage() {
         }),
       },
     ]);
-  }, [createOrGetSession]);
+  }, [initializeSession]);
 
   // Auto-scroll transcript
   useEffect(() => {
@@ -130,49 +292,66 @@ export default function TravelVoiceAgentPage() {
     }
   }, [messages, liveTranscript]);
 
-  // Spoken Output Generator using Web Speech API with cancellation & Indian English natural voice
-  const speakAgentResponse = useCallback((text: string, onEnd?: () => void) => {
-    if (!synthRef.current) return;
+  // Spoken Output Generator using Web Speech API with cancellation, mute & Indian English natural voice
+  const speakAgentResponse = useCallback(
+    (text: string, onEnd?: () => void) => {
+      if (isMuted || !synthRef.current) return;
 
-    // Barge-in: cancel any active speech playback
-    synthRef.current.cancel();
+      // Barge-in: cancel any active speech playback
+      synthRef.current.cancel();
 
-    const cleanSpoken = text
-      .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
-      .replace(/#{1,6}\s+/g, "")
-      .replace(/(\*\*|\*|__|_)/g, "")
-      .replace(/\s+/g, " ")
-      .trim();
+      const cleanSpoken = text
+        .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+        .replace(/#{1,6}\s+/g, "")
+        .replace(/(\*\*|\*|__|_)/g, "")
+        .replace(/\s+/g, " ")
+        .trim();
 
-    const utterance = new SpeechSynthesisUtterance(cleanSpoken);
-    utterance.rate = 1.0;
-    utterance.pitch = 1.02;
+      if (!cleanSpoken) return;
 
-    // Pick English (India) or pleasant default voice if available
-    const voices = synthRef.current.getVoices();
-    const inVoice = voices.find(
-      (v) => v.lang.includes("en-IN") || v.name.includes("India"),
-    );
-    if (inVoice) {
-      utterance.voice = inVoice;
-    }
+      const utterance = new SpeechSynthesisUtterance(cleanSpoken);
+      utterance.rate = 1.0;
+      utterance.pitch = 1.02;
 
-    utterance.onstart = () => {
-      setVoiceState("speaking");
-    };
+      // Pick English (India) or pleasant default voice if available
+      const voices = synthRef.current.getVoices();
+      const inVoice = voices.find(
+        (v) => v.lang.includes("en-IN") || v.name.includes("India"),
+      );
+      if (inVoice) {
+        utterance.voice = inVoice;
+      }
 
-    utterance.onend = () => {
-      setVoiceState("idle");
-      if (onEnd) onEnd();
-    };
+      utterance.onstart = () => {
+        setVoiceState("speaking");
+      };
 
-    utterance.onerror = (e) => {
-      console.warn("Speech synthesis error or interrupt:", e);
-      setVoiceState("idle");
-    };
+      utterance.onend = () => {
+        setVoiceState("idle");
+        if (onEnd) onEnd();
+      };
 
-    currentUtteranceRef.current = utterance;
-    synthRef.current.speak(utterance);
+      utterance.onerror = (e) => {
+        console.warn("Speech synthesis error or interrupt:", e);
+        setVoiceState("idle");
+      };
+
+      currentUtteranceRef.current = utterance;
+      synthRef.current.speak(utterance);
+    },
+    [isMuted],
+  );
+
+  // Toggle voice output mute / unmute
+  const toggleMute = useCallback(() => {
+    setIsMuted((prev) => {
+      const next = !prev;
+      if (next && synthRef.current) {
+        synthRef.current.cancel();
+        setVoiceState("idle");
+      }
+      return next;
+    });
   }, []);
 
   // Barge-in Interruption: Stop agent speaking instantly
@@ -206,12 +385,18 @@ export default function TravelVoiceAgentPage() {
       setVoiceState("processing");
 
       try {
+        const activeToken =
+          sessionToken || (await initializeSession({ forceNew: true }));
+        if (!activeToken) {
+          throw new Error("Travel session is not configured.");
+        }
+
         const result = await processSpokenTurn({
-          sessionToken: sessionToken || "ts_default",
+          sessionToken: activeToken,
           spokenText: trimmed,
         });
 
-        // Append assistant response to transcript
+        // Append assistant response to transcript with contextual suggestions
         const assistantMsg: Message = {
           id: `msg_asst_${Date.now()}`,
           role: "assistant",
@@ -220,20 +405,47 @@ export default function TravelVoiceAgentPage() {
             hour: "2-digit",
             minute: "2-digit",
           }),
+          suggestions: result.suggestedQuickReplies,
         };
         setMessages((prev) => [...prev, assistantMsg]);
         setWorkflowState(result.nextState);
 
+        const prevHotelCount = hotels.length;
+        const prevPlaceCount = places.length;
+        const prevHadItinerary = Boolean(itinerary);
+        const prevOptionCount = options.length;
+
         if (result.options) setOptions(result.options);
         if (result.selectedOption) setSelectedOption(result.selectedOption);
+        if (result.slots) setTravelSlots(result.slots);
+        if (result.hotels) setHotels(result.hotels);
+        if (result.places) setPlaces(result.places);
+        if (result.itinerary) setItinerary(result.itinerary);
         setConfirmationRequired(result.confirmationRequired);
         if (result.suggestedQuickReplies)
           setQuickReplies(result.suggestedQuickReplies);
         if (result.bookingResult?.success)
           setBookingConfirmed(result.bookingResult);
 
-        // Speak response out loud
-        speakAgentResponse(result.spokenResponse);
+        // Auto-switch right workspace tab to whichever data just arrived
+        if (result.bookingResult?.success) {
+          setActiveTab("transport");
+        } else if (result.itinerary && !prevHadItinerary) {
+          setActiveTab("itinerary");
+        } else if (result.hotels && result.hotels.length > prevHotelCount) {
+          setActiveTab("hotels");
+        } else if (result.places && result.places.length > prevPlaceCount) {
+          setActiveTab("places");
+        } else if (result.options && result.options.length > 0 && result.options.length !== prevOptionCount) {
+          setActiveTab("transport");
+        }
+
+        // Always clear "processing" state once the response arrives
+        // (even when voice is muted or browser blocks speech autoplay).
+        setVoiceState("idle");
+
+        // Speak concise voice summary out loud (different from full chat text)
+        speakAgentResponse(result.voiceSummary || result.spokenResponse);
       } catch (err: any) {
         console.error("Failed to process spoken turn:", err);
         setVoiceState("error");
@@ -251,7 +463,17 @@ export default function TravelVoiceAgentPage() {
         ]);
       }
     },
-    [sessionToken, processSpokenTurn, interruptAgent, speakAgentResponse],
+    [
+      sessionToken,
+      initializeSession,
+      processSpokenTurn,
+      interruptAgent,
+      speakAgentResponse,
+      hotels.length,
+      places.length,
+      itinerary,
+      options.length,
+    ],
   );
 
   // Browser Web Speech Recognition Start
@@ -352,7 +574,15 @@ export default function TravelVoiceAgentPage() {
       setConfirmationRequired(false);
       setWorkflowState("BOOKED");
 
-      const spoken = `Congratulations! Your ticket is confirmed with booking reference ${res.bookingReference} on the ${selectedOption.serviceName}. Have a safe journey!`;
+      const dest = selectedOption.destination || "your destination";
+      setQuickReplies([
+        `Find nearby hotels in ${dest}`,
+        `Places to visit in ${dest}`,
+        `Create a 2-day itinerary for ${dest}`,
+        "Plan another trip",
+      ]);
+
+      const spoken = `Congratulations! Your ticket is confirmed with booking reference ${res.bookingReference} on the ${selectedOption.serviceName}. Would you like me to find nearby hotels, show places to visit in ${dest}, create a day-by-day itinerary, or help with another task?`;
       setMessages((prev) => [
         ...prev,
         {
@@ -372,15 +602,113 @@ export default function TravelVoiceAgentPage() {
     }
   };
 
-  // Reset conversation
+  // Load a past session from the Chat History drawer
+  const handleSelectHistorySession = async (targetToken: string) => {
+    interruptAgent();
+    const organizationId = getTravelOrganizationId();
+    if (!organizationId) return;
+    try {
+      const session = await createOrGetSession({
+        organizationId,
+        sessionToken: targetToken,
+      });
+      if (!session) return;
+      localStorage.setItem("aivon_travel_session", session.sessionToken);
+      setSessionToken(session.sessionToken);
+      setWorkflowState(session.status);
+      setTravelSlots(session.extractedSlots || {});
+      setBookingConfirmed(null);
+      setConfirmationRequired(Boolean(session.confirmationRequired));
+      try {
+        setOptions(session.searchResults ? JSON.parse(session.searchResults) : []);
+        setSelectedOption(
+          session.selectedOption ? JSON.parse(session.selectedOption) : null,
+        );
+        setHotels(session.hotelResults ? JSON.parse(session.hotelResults) : []);
+        setPlaces(session.placesResults ? JSON.parse(session.placesResults) : []);
+        setItinerary(session.itinerary ? JSON.parse(session.itinerary) : null);
+        if (session.conversationHistory) {
+          const parsedHistory = JSON.parse(session.conversationHistory);
+          if (Array.isArray(parsedHistory) && parsedHistory.length > 0) {
+            setMessages(
+              parsedHistory.map((m: any, i: number) => ({
+                id: `hist_${i}_${session.lastActiveAt}`,
+                role: m.role === "user" ? "user" : "assistant",
+                text: String(m.content || ""),
+                timestamp: new Date(session.lastActiveAt).toLocaleTimeString([], {
+                  hour: "2-digit",
+                  minute: "2-digit",
+                }),
+              })),
+            );
+          } else {
+            setMessages([
+              {
+                id: `msg_empty_${session._id}`,
+                role: "assistant",
+                text: "Loaded saved trip session. How can I help you continue?",
+                timestamp: new Date(session.lastActiveAt).toLocaleTimeString([], {
+                  hour: "2-digit",
+                  minute: "2-digit",
+                }),
+              },
+            ]);
+          }
+        } else {
+          setMessages([
+            {
+              id: `msg_empty_${session._id}`,
+              role: "assistant",
+              text: "Loaded saved trip session. How can I help you continue?",
+              timestamp: new Date(session.lastActiveAt).toLocaleTimeString([], {
+                hour: "2-digit",
+                minute: "2-digit",
+              }),
+            },
+          ]);
+        }
+      } catch {
+        setOptions([]);
+        setSelectedOption(null);
+        setHotels([]);
+        setPlaces([]);
+        setItinerary(null);
+      }
+      setShowHistory(false);
+    } catch (err) {
+      console.warn("Failed to load history session:", err);
+    }
+  };
+
+  // Reset conversation (New Chat)
   const handleResetConversation = async () => {
     interruptAgent();
-    await cancelSessionMutation({ sessionToken });
+    if (sessionToken) {
+      await cancelSessionMutation({ sessionToken }).catch((err) =>
+        console.warn("Failed to cancel previous session:", err),
+      );
+    }
+    localStorage.removeItem("aivon_travel_session");
+    setSessionToken("");
     setWorkflowState("COLLECTING_REQUIREMENTS");
     setOptions([]);
     setSelectedOption(null);
+    setTravelSlots({});
+    setHotels([]);
+    setPlaces([]);
+    setItinerary(null);
     setBookingConfirmed(null);
     setConfirmationRequired(false);
+    setActiveTab("transport");
+    setQuickReplies([
+      "Travel from Nagpur to Mumbai tomorrow morning",
+      "Find flights from Delhi to Mumbai",
+      "Places to visit in Pune",
+      "Create a 2-day Goa itinerary",
+    ]);
+    await initializeSession({ forceNew: true }).catch((err) =>
+      console.warn("Failed to start new travel session:", err),
+    );
     setMessages([
       {
         id: `msg_new_${Date.now()}`,
@@ -394,111 +722,259 @@ export default function TravelVoiceAgentPage() {
     ]);
   };
 
+  const destLabel =
+    travelSlots?.destination || selectedOption?.destination || "your destination";
+
+  const renderMarkdownText = (text: string) =>
+    text.split("\n").map((line, lineIdx, arr) => {
+      const headingMatch = line.match(/^#{1,4}\s+(.*)$/);
+      const content = headingMatch ? headingMatch[1]! : line;
+      const rendered = content.split(/(\*\*[^*]+\*\*)/g).map((part, idx) =>
+        part.startsWith("**") && part.endsWith("**") ? (
+          <strong key={idx} className="font-semibold text-white">
+            {part.slice(2, -2)}
+          </strong>
+        ) : (
+          <React.Fragment key={idx}>{part}</React.Fragment>
+        ),
+      );
+      return (
+        <React.Fragment key={lineIdx}>
+          {headingMatch ? (
+            <span className="block font-semibold text-blue-300 mt-2 mb-0.5">
+              {rendered}
+            </span>
+          ) : (
+            rendered
+          )}
+          {lineIdx < arr.length - 1 && !headingMatch && "\n"}
+        </React.Fragment>
+      );
+    });
+
+  const tabs: {
+    id: WorkspaceTab;
+    label: string;
+    count: number;
+    icon: React.ReactNode;
+  }[] = [
+    {
+      id: "transport",
+      label: "Transport",
+      count: options.length,
+      icon: <Plane className="h-3.5 w-3.5" />,
+    },
+    {
+      id: "hotels",
+      label: "Hotels",
+      count: hotels.length,
+      icon: <Hotel className="h-3.5 w-3.5" />,
+    },
+    {
+      id: "places",
+      label: "Places",
+      count: places.length,
+      icon: <Landmark className="h-3.5 w-3.5" />,
+    },
+    {
+      id: "itinerary",
+      label: "Itinerary",
+      count: itinerary?.days?.length || 0,
+      icon: <CalendarDays className="h-3.5 w-3.5" />,
+    },
+  ];
+
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col font-sans selection:bg-blue-600 selection:text-white">
-      {/* Top Navigation */}
-      <header className="border-b border-slate-800/80 bg-slate-900/60 backdrop-blur-xl sticky top-0 z-50 px-6 py-4 flex items-center justify-between">
-        <div className="flex items-center gap-3">
-          <div className="h-10 w-10 rounded-xl bg-gradient-to-tr from-blue-600 via-indigo-600 to-cyan-400 p-[1px] shadow-lg shadow-blue-500/20">
-            <div className="h-full w-full bg-slate-950 rounded-[11px] flex items-center justify-center">
-              <Compass className="h-5 w-5 text-cyan-400" />
+    <div className="h-screen overflow-hidden bg-slate-950 text-slate-100 flex flex-col font-sans selection:bg-blue-600 selection:text-white">
+      {/* Enterprise Top Header Bar */}
+      <header className="h-14 shrink-0 border-b border-slate-800/80 bg-slate-950/90 backdrop-blur-xl z-40 px-4 md:px-6 flex items-center justify-between gap-3">
+        <div className="flex items-center gap-3 min-w-0">
+          <div className="h-8 w-8 rounded-lg bg-gradient-to-tr from-blue-600 via-indigo-600 to-cyan-400 p-[1px] shrink-0 shadow-md shadow-blue-500/20">
+            <div className="h-full w-full bg-slate-950 rounded-[7px] flex items-center justify-center">
+              <Compass className="h-4 w-4 text-cyan-400" />
             </div>
           </div>
-          <div>
+          <div className="min-w-0">
             <div className="flex items-center gap-2">
-              <h1 className="text-lg font-bold tracking-tight text-white">
-                Aivon Voice Travel
+              <h1 className="text-sm font-semibold tracking-tight text-white truncate">
+                Aivon Travel Concierge
               </h1>
-              <span className="text-[10px] font-semibold bg-blue-500/10 text-blue-400 px-2 py-0.5 rounded-full border border-blue-500/20 uppercase tracking-wider">
-                Voice First AI
+              <span className="hidden sm:inline-flex items-center gap-1.5 px-2 py-0.5 bg-emerald-500/10 text-emerald-400 rounded-full text-[10px] font-medium border border-emerald-500/20">
+                <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                Duffel / IRCTC + Cache
               </span>
             </div>
-            <p className="text-xs text-slate-400">
-              Natural voice assistant for trains, flights & buses
-            </p>
+            {travelSlots?.origin || travelSlots?.destination ? (
+              <p className="text-[11px] text-slate-400 truncate">
+                {travelSlots?.origin || "Origin"} →{" "}
+                {travelSlots?.destination || "Destination"}
+                {travelSlots?.travelDate ? ` • ${travelSlots.travelDate}` : ""}
+              </p>
+            ) : (
+              <p className="text-[11px] text-slate-500 truncate">
+                Voice-first enterprise travel & itinerary workspace
+              </p>
+            )}
           </div>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            onClick={toggleMute}
+            className={`flex items-center gap-1.5 text-xs px-2.5 py-1.5 rounded-lg border transition-all ${
+              isMuted
+                ? "bg-red-500/10 text-red-300 border-red-500/30 hover:bg-red-500/20"
+                : "bg-slate-900 text-slate-300 border-slate-800 hover:border-slate-700 hover:text-white"
+            }`}
+            title={isMuted ? "Unmute voice agent" : "Mute voice agent"}
+          >
+            {isMuted ? (
+              <VolumeX className="h-3.5 w-3.5" />
+            ) : (
+              <Volume2 className="h-3.5 w-3.5" />
+            )}
+            <span className="hidden sm:inline">
+              {isMuted ? "Muted" : "Voice On"}
+            </span>
+          </button>
+
+          <button
+            onClick={() => setShowHistory((prev) => !prev)}
+            className={`flex items-center gap-1.5 text-xs px-2.5 py-1.5 rounded-lg border transition-all ${
+              showHistory
+                ? "bg-blue-600/20 text-blue-300 border-blue-500/40"
+                : "bg-slate-900 text-slate-300 border-slate-800 hover:border-slate-700 hover:text-white"
+            }`}
+            title="View chat history"
+          >
+            <History className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">History</span>
+          </button>
+
           <button
             onClick={handleResetConversation}
-            className="flex items-center gap-1.5 text-xs text-slate-400 hover:text-white px-3 py-1.5 rounded-lg border border-slate-800 hover:border-slate-700 transition-all bg-slate-900/50"
-            title="Reset conversation"
+            className="flex items-center gap-1.5 text-xs font-medium text-white px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 transition-all shadow-sm shadow-blue-600/25"
+            title="Start a new chat"
           >
-            <RotateCcw className="h-3.5 w-3.5" />
-            Reset Trip
+            <Plus className="h-3.5 w-3.5" />
+            <span>New Chat</span>
           </button>
-          <div className="flex items-center gap-2 px-3 py-1.5 bg-emerald-500/10 text-emerald-400 rounded-lg text-xs border border-emerald-500/20">
-            <span className="h-2 w-2 rounded-full bg-emerald-400 animate-pulse" />
-            Verified Live Inventory
-          </div>
         </div>
       </header>
 
-      {/* Main Grid: Left = Visualizer & Controls, Right = Transcript & Travel Cards */}
-      <main className="flex-1 max-w-7xl w-full mx-auto p-4 md:p-6 grid grid-cols-1 lg:grid-cols-12 gap-6">
-        {/* Left Column: Voice Interaction Orb & Controls */}
-        <section className="lg:col-span-5 flex flex-col gap-6">
-          <div className="relative overflow-hidden rounded-2xl bg-gradient-to-b from-slate-900/80 to-slate-950/80 border border-slate-800/80 p-8 flex flex-col items-center justify-center min-h-[380px] shadow-2xl backdrop-blur-xl">
-            {/* Background Glow Orbs */}
-            <div className="absolute -top-24 -left-24 w-64 h-64 bg-blue-600/15 rounded-full blur-3xl pointer-events-none" />
-            <div className="absolute -bottom-24 -right-24 w-64 h-64 bg-cyan-500/15 rounded-full blur-3xl pointer-events-none" />
-
-            {/* Status Badge */}
-            <div className="mb-6 z-10">
-              <span
-                className={`inline-flex items-center gap-2 px-3.5 py-1 rounded-full text-xs font-medium tracking-wide uppercase border ${
-                  voiceState === "listening"
-                    ? "bg-emerald-500/10 text-emerald-300 border-emerald-500/30 animate-pulse"
-                    : voiceState === "speaking"
-                      ? "bg-cyan-500/10 text-cyan-300 border-cyan-500/30 animate-pulse"
-                      : voiceState === "processing"
-                        ? "bg-purple-500/10 text-purple-300 border-purple-500/30 animate-pulse"
-                        : "bg-slate-800/60 text-slate-400 border-slate-700/60"
-                }`}
+      {/* Chat History Slide-Over Drawer */}
+      {showHistory && (
+        <div
+          className="fixed inset-0 z-50 flex justify-end bg-black/60 backdrop-blur-xs"
+          onClick={() => setShowHistory(false)}
+        >
+          <div
+            className="w-full max-w-sm bg-slate-950 border-l border-slate-800 h-full flex flex-col shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-4 border-b border-slate-800 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <History className="h-4 w-4 text-blue-400" />
+                <h2 className="text-sm font-semibold text-white">
+                  Chat History
+                </h2>
+              </div>
+              <button
+                onClick={() => setShowHistory(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-all"
+                aria-label="Close chat history"
               >
-                <span
-                  className={`h-2 w-2 rounded-full ${
-                    voiceState === "listening"
-                      ? "bg-emerald-400"
-                      : voiceState === "speaking"
-                        ? "bg-cyan-400"
-                        : voiceState === "processing"
-                          ? "bg-purple-400"
-                          : "bg-slate-500"
-                  }`}
-                />
-                {voiceState === "listening"
-                  ? "Listening to you..."
-                  : voiceState === "speaking"
-                    ? "Agent Speaking"
-                    : voiceState === "processing"
-                      ? "Searching & Planning..."
-                      : "Ready to Speak"}
-              </span>
+                <X className="h-4 w-4" />
+              </button>
             </div>
-
-            {/* Central Animated Voice Orb */}
-            <div className="relative my-4 flex items-center justify-center">
-              {/* Outer pulsing rings when active */}
-              {voiceState === "listening" && (
-                <div className="absolute h-48 w-48 rounded-full border border-emerald-500/30 animate-ping pointer-events-none" />
+            <div className="p-3 border-b border-slate-800/80">
+              <button
+                onClick={() => {
+                  setShowHistory(false);
+                  handleResetConversation();
+                }}
+                className="w-full flex items-center justify-center gap-1.5 text-xs font-medium text-white bg-blue-600 hover:bg-blue-500 rounded-lg py-2 transition-all"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                Start New Chat
+              </button>
+            </div>
+            <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-3 space-y-2">
+              {!sessionHistory || sessionHistory.length === 0 ? (
+                <p className="text-xs text-slate-500 text-center py-8">
+                  No past travel chats yet.
+                </p>
+              ) : (
+                sessionHistory.map((item: any) => {
+                  const isActive = item.sessionToken === sessionToken;
+                  const title =
+                    item.origin && item.destination
+                      ? `${item.origin} → ${item.destination}`
+                      : item.destination
+                        ? `Trip to ${item.destination}`
+                        : item.lastSpokenTurn?.slice(0, 40) || "New Travel Chat";
+                  return (
+                    <button
+                      key={item._id}
+                      onClick={() =>
+                        handleSelectHistorySession(item.sessionToken)
+                      }
+                      className={`w-full text-left rounded-xl p-3 border transition-all ${
+                        isActive
+                          ? "bg-blue-950/50 border-blue-500/50"
+                          : "bg-slate-900/70 border-slate-800 hover:border-slate-700 hover:bg-slate-900"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-white truncate">
+                          {title}
+                        </span>
+                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 shrink-0">
+                          {item.bookingReference ? "Booked" : item.status}
+                        </span>
+                      </div>
+                      {item.lastSpokenTurn && (
+                        <p className="text-[11px] text-slate-400 truncate mt-1">
+                          {item.lastSpokenTurn}
+                        </p>
+                      )}
+                      <div className="flex items-center justify-between text-[10px] text-slate-500 mt-1.5">
+                        <span>{item.travelDate || "No date set"}</span>
+                        <span>
+                          {new Date(item.lastActiveAt).toLocaleString([], {
+                            month: "short",
+                            day: "numeric",
+                            hour: "2-digit",
+                            minute: "2-digit",
+                          })}
+                        </span>
+                      </div>
+                    </button>
+                  );
+                })
               )}
-              {voiceState === "speaking" && (
-                <div className="absolute h-48 w-48 rounded-full border border-cyan-500/30 animate-pulse pointer-events-none" />
-              )}
+            </div>
+          </div>
+        </div>
+      )}
 
-              {/* Main Button / Voice Sphere */}
+      {/* Main Fixed-Viewport 2-Column Enterprise Split Workspace */}
+      <main className="flex-1 min-h-0 w-full max-w-[1600px] mx-auto grid grid-cols-1 lg:grid-cols-12">
+        {/* LEFT COLUMN: Always-Pinned Voice & Conversation Hub */}
+        <section className="lg:col-span-5 flex flex-col min-h-0 border-b lg:border-b-0 lg:border-r border-slate-800/80 bg-slate-950">
+          {/* Compact Voice Status & Control Strip */}
+          <div className="shrink-0 px-4 py-3 border-b border-slate-800/80 bg-slate-900/40 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-3 min-w-0">
               <button
                 onClick={
                   voiceState === "listening" ? stopListening : startListening
                 }
-                className={`h-36 w-36 rounded-full flex flex-col items-center justify-center transition-all duration-300 transform active:scale-95 shadow-2xl ${
+                className={`h-10 w-10 rounded-full flex items-center justify-center shrink-0 transition-all active:scale-95 shadow-lg ${
                   voiceState === "listening"
-                    ? "bg-gradient-to-tr from-emerald-600 to-teal-400 shadow-emerald-500/40 ring-4 ring-emerald-500/20"
+                    ? "bg-emerald-500 text-white ring-4 ring-emerald-500/20 shadow-emerald-500/30"
                     : voiceState === "speaking"
-                      ? "bg-gradient-to-tr from-cyan-600 via-blue-600 to-indigo-500 shadow-cyan-500/40 ring-4 ring-cyan-500/20"
-                      : "bg-gradient-to-tr from-blue-600 to-indigo-700 hover:from-blue-500 hover:to-indigo-600 shadow-blue-600/30"
+                      ? "bg-cyan-500 text-white ring-4 ring-cyan-500/20 shadow-cyan-500/30"
+                      : "bg-blue-600 hover:bg-blue-500 text-white shadow-blue-600/25"
                 }`}
                 aria-label={
                   voiceState === "listening"
@@ -507,289 +983,73 @@ export default function TravelVoiceAgentPage() {
                 }
               >
                 {voiceState === "listening" ? (
-                  <Square className="h-10 w-10 text-white fill-white" />
+                  <Square className="h-4 w-4 fill-white" />
                 ) : voiceState === "speaking" ? (
-                  <Volume2 className="h-10 w-10 text-white animate-bounce" />
+                  <Volume2 className="h-4 w-4 animate-pulse" />
                 ) : (
-                  <Mic className="h-10 w-10 text-white" />
+                  <Mic className="h-4 w-4" />
                 )}
-                <span className="text-[11px] font-semibold text-white/90 mt-1 uppercase tracking-wider">
-                  {voiceState === "listening" ? "Tap to Stop" : "Tap to Speak"}
-                </span>
               </button>
-            </div>
-
-            {/* Dynamic Waveform Simulation */}
-            <div className="flex items-center gap-1.5 h-8 my-3">
-              {[4, 8, 14, 22, 12, 18, 28, 16, 24, 10, 6].map((height, i) => (
-                <div
-                  key={i}
-                  style={{
-                    height:
-                      voiceState === "listening" || voiceState === "speaking"
-                        ? `${Math.max(6, Math.round(height * Math.random() * 1.5))}px`
-                        : "4px",
-                  }}
-                  className={`w-1 rounded-full transition-all duration-150 ${
-                    voiceState === "listening"
-                      ? "bg-emerald-400"
+              <div className="min-w-0">
+                <div className="flex items-center gap-2">
+                  <span
+                    className={`h-2 w-2 rounded-full ${
+                      voiceState === "listening"
+                        ? "bg-emerald-400 animate-pulse"
+                        : voiceState === "speaking"
+                          ? "bg-cyan-400 animate-pulse"
+                          : voiceState === "processing"
+                            ? "bg-purple-400 animate-pulse"
+                            : "bg-slate-600"
+                    }`}
+                  />
+                  <span className="text-xs font-medium text-slate-200">
+                    {voiceState === "listening"
+                      ? "Listening..."
                       : voiceState === "speaking"
-                        ? "bg-cyan-400"
-                        : "bg-slate-700"
-                  }`}
-                />
-              ))}
+                        ? "Speaking summary..."
+                        : voiceState === "processing"
+                          ? "Thinking & checking tools..."
+                          : isMuted
+                            ? "Voice muted • Tap mic to talk"
+                            : "Ready • Tap mic or type below"}
+                  </span>
+                </div>
+                {liveTranscript && (
+                  <p className="text-[11px] text-cyan-300 italic truncate mt-0.5">
+                    “{liveTranscript}”
+                  </p>
+                )}
+              </div>
             </div>
 
-            {/* Interrupt Barge-In Control */}
             {voiceState === "speaking" && (
               <button
                 onClick={interruptAgent}
-                className="mt-3 flex items-center gap-1.5 px-4 py-1.5 rounded-full bg-red-500/10 text-red-300 border border-red-500/20 hover:bg-red-500/20 text-xs font-medium transition-all"
+                className="shrink-0 flex items-center gap-1 px-2.5 py-1 rounded-md bg-red-500/15 text-red-300 border border-red-500/30 hover:bg-red-500/25 text-[11px] font-medium transition-all"
               >
-                <Square className="h-3 w-3 fill-red-400" />
-                Interrupt Agent (Barge-in)
+                <Square className="h-2.5 w-2.5 fill-red-400" />
+                Stop
               </button>
             )}
-
-            {/* Live spoken preview transcript */}
-            {liveTranscript && (
-              <div className="w-full mt-4 px-4 py-2 bg-slate-900/90 border border-slate-700 rounded-xl text-center text-sm text-cyan-300 italic animate-pulse">
-                “{liveTranscript}”
-              </div>
-            )}
           </div>
 
-          {/* Quick Spoken Prompts */}
-          <div className="rounded-2xl bg-slate-900/60 border border-slate-800/80 p-5 backdrop-blur-xl">
-            <h2 className="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-3 flex items-center gap-1.5">
-              <Sparkles className="h-3.5 w-3.5 text-amber-400" />
-              Suggested Spoken Requests
-            </h2>
-            <div className="flex flex-wrap gap-2">
-              {quickReplies.map((prompt, idx) => (
-                <button
-                  key={idx}
-                  onClick={() => handleUserTurn(prompt)}
-                  className="text-xs bg-slate-800/60 hover:bg-blue-600/20 text-slate-300 hover:text-blue-300 border border-slate-700/60 hover:border-blue-500/30 px-3 py-1.5 rounded-lg transition-all text-left"
-                >
-                  “{prompt}”
-                </button>
-              ))}
-            </div>
-          </div>
-        </section>
+          {/* Scrollable Chat Transcript */}
+          <div
+            ref={transcriptScrollRef}
+            className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 py-4 space-y-4"
+          >
+            {messages.map((msg, msgIdx) => {
+              const isLatestAssistant =
+                msg.role === "assistant" && msgIdx === messages.length - 1;
+              const inlineSuggestions =
+                msg.suggestions && msg.suggestions.length > 0
+                  ? msg.suggestions
+                  : isLatestAssistant
+                    ? quickReplies
+                    : [];
 
-        {/* Right Column: Conversation Transcript & Real-Time Options Cards */}
-        <section className="lg:col-span-7 flex flex-col gap-6">
-          {/* Confirmed Booking Banner (When Consequential Action has executed) */}
-          {bookingConfirmed && (
-            <div className="rounded-2xl bg-gradient-to-r from-emerald-950/80 to-teal-950/80 border border-emerald-500/40 p-5 shadow-2xl backdrop-blur-xl">
-              <div className="flex items-start justify-between">
-                <div className="flex items-center gap-3">
-                  <div className="h-10 w-10 rounded-full bg-emerald-500/20 flex items-center justify-center border border-emerald-500/30">
-                    <CheckCircle2 className="h-6 w-6 text-emerald-400" />
-                  </div>
-                  <div>
-                    <span className="text-[10px] font-bold text-emerald-400 uppercase tracking-wider">
-                      Booking Confirmed
-                    </span>
-                    <h3 className="text-lg font-bold text-white">
-                      Reference: {bookingConfirmed.bookingReference}
-                    </h3>
-                  </div>
-                </div>
-                <div className="text-right">
-                  <div className="text-xl font-bold text-emerald-400">
-                    ₹{bookingConfirmed.totalFare}
-                  </div>
-                  <span className="text-xs text-slate-400">
-                    Paid & Confirmed
-                  </span>
-                </div>
-              </div>
-
-              {selectedOption && (
-                <div className="mt-4 pt-4 border-t border-emerald-500/20 grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
-                  <div>
-                    <span className="text-slate-400">Service</span>
-                    <p className="font-semibold text-white">
-                      {selectedOption.serviceName}
-                    </p>
-                  </div>
-                  <div>
-                    <span className="text-slate-400">Departure</span>
-                    <p className="font-semibold text-white">
-                      {selectedOption.departureTime} (
-                      {selectedOption.originCode})
-                    </p>
-                  </div>
-                  <div>
-                    <span className="text-slate-400">Arrival</span>
-                    <p className="font-semibold text-white">
-                      {selectedOption.arrivalTime} (
-                      {selectedOption.destinationCode})
-                    </p>
-                  </div>
-                  <div>
-                    <span className="text-slate-400">Class & Seat</span>
-                    <p className="font-semibold text-white">
-                      {selectedOption.seatClass} (Seat 12A)
-                    </p>
-                  </div>
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* Interactive Travel Option Cards (Visual grounding for speech) */}
-          {options.length > 0 && !bookingConfirmed && (
-            <div className="rounded-2xl bg-slate-900/60 border border-slate-800/80 p-5 backdrop-blur-xl">
-              <div className="flex items-center justify-between mb-4">
-                <h3 className="text-sm font-semibold text-white flex items-center gap-2">
-                  <Luggage className="h-4 w-4 text-blue-400" />
-                  Available Travel Options ({options.length})
-                </h3>
-                <span className="text-xs text-slate-400">
-                  Say “Choose the second one” or tap below
-                </span>
-              </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                {options.map((opt: any, index: number) => {
-                  const isSelected = selectedOption?.id === opt.id;
-                  return (
-                    <div
-                      key={opt.id || index}
-                      onClick={() =>
-                        handleUserTurn(`Select option ${index + 1}`)
-                      }
-                      className={`cursor-pointer rounded-xl border p-4 transition-all duration-200 relative ${
-                        isSelected
-                          ? "bg-blue-950/60 border-blue-500 ring-2 ring-blue-500/20 shadow-lg shadow-blue-500/10"
-                          : "bg-slate-900/80 border-slate-800 hover:border-slate-700 hover:bg-slate-800/40"
-                      }`}
-                    >
-                      {opt.isRecommended && (
-                        <span className="absolute -top-2.5 right-3 bg-gradient-to-r from-blue-600 to-cyan-500 text-white text-[10px] font-bold px-2 py-0.5 rounded-full uppercase tracking-wider shadow">
-                          Top Pick
-                        </span>
-                      )}
-
-                      <div className="flex items-center justify-between mb-2">
-                        <div className="flex items-center gap-2">
-                          {opt.transportMode === "train" && (
-                            <Train className="h-4 w-4 text-emerald-400" />
-                          )}
-                          {opt.transportMode === "flight" && (
-                            <Plane className="h-4 w-4 text-blue-400" />
-                          )}
-                          {opt.transportMode === "bus" && (
-                            <Bus className="h-4 w-4 text-amber-400" />
-                          )}
-                          <span className="text-xs font-semibold text-white">
-                            Option {index + 1}: {opt.serviceName}
-                          </span>
-                        </div>
-                        <span className="text-sm font-bold text-emerald-400">
-                          ₹{opt.fare}
-                        </span>
-                      </div>
-
-                      <div className="flex items-center justify-between text-xs text-slate-300 my-2">
-                        <div>
-                          <p className="text-base font-bold text-white">
-                            {opt.departureTime}
-                          </p>
-                          <p className="text-[11px] text-slate-400">
-                            {opt.originCode}
-                          </p>
-                        </div>
-                        <div className="flex flex-col items-center">
-                          <span className="text-[10px] text-slate-400">
-                            {opt.duration}
-                          </span>
-                          <div className="w-16 h-[2px] bg-slate-700 relative my-1">
-                            <div className="absolute left-1/2 -top-1 -translate-x-1/2 h-2 w-2 rounded-full bg-blue-400" />
-                          </div>
-                          <span className="text-[10px] text-slate-500">
-                            {opt.stops === 0
-                              ? "Non-stop"
-                              : `${opt.stops} stops`}
-                          </span>
-                        </div>
-                        <div className="text-right">
-                          <p className="text-base font-bold text-white">
-                            {opt.arrivalTime}
-                          </p>
-                          <p className="text-[11px] text-slate-400">
-                            {opt.destinationCode}
-                          </p>
-                        </div>
-                      </div>
-
-                      <div className="mt-3 pt-2 border-t border-slate-800/80 flex items-center justify-between text-[11px]">
-                        <span className="text-slate-400">
-                          Class: {opt.seatClass}
-                        </span>
-                        <span className="text-emerald-400 font-medium">
-                          {opt.availableSeats} seats left
-                        </span>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-
-              {/* Explicit Booking Confirmation Gate */}
-              {confirmationRequired && selectedOption && (
-                <div className="mt-4 p-4 rounded-xl bg-blue-950/40 border border-blue-500/40 flex flex-col sm:flex-row items-center justify-between gap-3">
-                  <div>
-                    <h4 className="text-xs font-semibold text-blue-300 uppercase tracking-wider">
-                      Ready to confirm booking
-                    </h4>
-                    <p className="text-sm text-slate-200">
-                      Confirm {selectedOption.serviceName} (
-                      {selectedOption.departureTime}) for ₹{selectedOption.fare}
-                      ?
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <button
-                      onClick={() => handleUserTurn("cancel")}
-                      className="px-3 py-1.5 text-xs text-slate-400 hover:text-white rounded-lg border border-slate-700"
-                    >
-                      Cancel
-                    </button>
-                    <button
-                      onClick={handleConfirmBooking}
-                      className="px-4 py-1.5 text-xs font-bold text-white bg-blue-600 hover:bg-blue-500 rounded-lg shadow-lg shadow-blue-600/30 flex items-center gap-1.5"
-                    >
-                      <ShieldCheck className="h-4 w-4" />
-                      Confirm & Book
-                    </button>
-                  </div>
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* Transcript Log Container */}
-          <div className="flex-1 rounded-2xl bg-slate-900/60 border border-slate-800/80 p-5 flex flex-col h-[400px] backdrop-blur-xl">
-            <div className="flex items-center justify-between border-b border-slate-800 pb-3 mb-3">
-              <span className="text-xs font-semibold text-slate-400 uppercase tracking-wider">
-                Live Conversation Transcript
-              </span>
-              <span className="text-xs text-slate-500">
-                Continuous Multi-turn Memory
-              </span>
-            </div>
-
-            <div
-              ref={transcriptScrollRef}
-              className="flex-1 overflow-y-auto space-y-3 pr-2"
-            >
-              {messages.map((msg) => (
+              return (
                 <div
                   key={msg.id}
                   className={`flex flex-col ${
@@ -797,47 +1057,684 @@ export default function TravelVoiceAgentPage() {
                   }`}
                 >
                   <div
-                    className={`max-w-[85%] rounded-2xl px-4 py-2.5 text-sm ${
+                    className={`max-w-[90%] rounded-2xl px-4 py-2.5 text-[13px] whitespace-pre-wrap leading-relaxed ${
                       msg.role === "user"
-                        ? "bg-blue-600 text-white rounded-br-xs shadow-md"
-                        : "bg-slate-800/90 text-slate-100 rounded-bl-xs border border-slate-700/60 shadow-sm"
+                        ? "bg-blue-600 text-white rounded-br-sm shadow-sm"
+                        : "bg-slate-900 text-slate-100 rounded-bl-sm border border-slate-800"
                     }`}
                   >
-                    {msg.text}
+                    {renderMarkdownText(msg.text)}
                   </div>
                   <span className="text-[10px] text-slate-500 mt-1 px-1">
-                    {msg.timestamp}
+                    {msg.role === "user" ? "You" : "Aivon"} • {msg.timestamp}
                   </span>
-                </div>
-              ))}
-            </div>
 
-            {/* Optional Keyboard Fallback Input */}
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                if (textInput.trim()) {
-                  handleUserTurn(textInput);
-                  setTextInput("");
-                }
-              }}
-              className="mt-3 pt-3 border-t border-slate-800 flex items-center gap-2"
+                  {/* Contextual Suggestions directly after every assistant reply */}
+                  {msg.role === "assistant" &&
+                    inlineSuggestions.length > 0 &&
+                    isLatestAssistant && (
+                      <div className="mt-2.5 max-w-[95%] flex flex-wrap gap-1.5">
+                        {inlineSuggestions.map((prompt, sIdx) => (
+                          <button
+                            key={sIdx}
+                            onClick={() => handleUserTurn(prompt)}
+                            disabled={voiceState === "processing"}
+                            className="text-[11px] bg-slate-900 hover:bg-blue-600/15 text-slate-300 hover:text-blue-200 border border-slate-800 hover:border-blue-500/40 px-2.5 py-1 rounded-full transition-all text-left disabled:opacity-50"
+                          >
+                            {prompt}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                </div>
+              );
+            })}
+
+            {voiceState === "processing" && (
+              <div className="flex items-start">
+                <div className="rounded-2xl rounded-bl-sm bg-slate-900 border border-slate-800 px-4 py-2.5 text-xs text-slate-400 flex items-center gap-2">
+                  <Sparkles className="h-3.5 w-3.5 text-blue-400 animate-spin" />
+                  Working on your request...
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Sticky Bottom Composer */}
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (textInput.trim() && voiceState !== "processing") {
+                handleUserTurn(textInput);
+                setTextInput("");
+              }
+            }}
+            className="shrink-0 p-3 border-t border-slate-800/80 bg-slate-900/40 flex items-center gap-2"
+          >
+            <input
+              type="text"
+              value={textInput}
+              onChange={(e) => setTextInput(e.target.value)}
+              placeholder="Ask about flights, trains, hotels, places, or itinerary..."
+              className="flex-1 bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2.5 text-sm text-slate-100 focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500/30 transition-all placeholder:text-slate-500"
+            />
+            <button
+              type="submit"
+              disabled={!textInput.trim() || voiceState === "processing"}
+              className="h-10 w-10 shrink-0 rounded-xl bg-blue-600 text-white hover:bg-blue-500 disabled:opacity-40 disabled:hover:bg-blue-600 transition-all flex items-center justify-center"
+              aria-label="Send message"
             >
-              <input
-                type="text"
-                value={textInput}
-                onChange={(e) => setTextInput(e.target.value)}
-                placeholder="Speak or type your request (e.g. Nagpur to Mumbai train)..."
-                className="flex-1 bg-slate-950/80 border border-slate-800 rounded-xl px-4 py-2 text-sm text-slate-100 focus:outline-none focus:border-blue-500 transition-all placeholder:text-slate-600"
-              />
-              <button
-                type="submit"
-                disabled={!textInput.trim()}
-                className="h-9 px-3.5 rounded-xl bg-blue-600 text-white hover:bg-blue-500 disabled:opacity-40 disabled:hover:bg-blue-600 transition-all flex items-center justify-center"
-              >
-                <Send className="h-4 w-4" />
-              </button>
-            </form>
+              <Send className="h-4 w-4" />
+            </button>
+          </form>
+        </section>
+
+        {/* RIGHT COLUMN: Enterprise Tabbed Trip Workspace */}
+        <section className="lg:col-span-7 flex flex-col min-h-0 bg-slate-950/60">
+          {/* Compact Active Booking Strip (always visible when confirmed) */}
+          {bookingConfirmed && (
+            <div className="shrink-0 px-5 py-2.5 bg-emerald-950/60 border-b border-emerald-500/30 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2 min-w-0">
+                <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" />
+                <span className="text-xs font-semibold text-emerald-200 truncate">
+                  Booking Confirmed: {bookingConfirmed.bookingReference}
+                </span>
+                {selectedOption && (
+                  <span className="hidden sm:inline text-[11px] text-emerald-300/80 truncate">
+                    • {selectedOption.originCode} → {selectedOption.destinationCode}
+                  </span>
+                )}
+              </div>
+              <span className="text-xs font-bold text-emerald-300 shrink-0">
+                ₹{bookingConfirmed.totalFare}
+              </span>
+            </div>
+          )}
+
+          {/* Enterprise Tab Bar */}
+          <div className="shrink-0 px-4 pt-3 border-b border-slate-800/80 bg-slate-900/30 flex items-center gap-1 overflow-x-auto">
+            {tabs.map((tab) => {
+              const isActive = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  onClick={() => setActiveTab(tab.id)}
+                  className={`flex items-center gap-2 px-3.5 py-2.5 text-xs font-medium border-b-2 transition-all whitespace-nowrap ${
+                    isActive
+                      ? "border-blue-500 text-white"
+                      : "border-transparent text-slate-400 hover:text-slate-200 hover:border-slate-700"
+                  }`}
+                >
+                  {tab.icon}
+                  <span>{tab.label}</span>
+                  {tab.count > 0 && (
+                    <span
+                      className={`px-1.5 py-0.5 rounded-full text-[10px] font-semibold ${
+                        isActive
+                          ? "bg-blue-500/20 text-blue-300"
+                          : "bg-slate-800 text-slate-400"
+                      }`}
+                    >
+                      {tab.count}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Independently Scrollable Tab Content Area */}
+          <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-5 space-y-5">
+            {/* TRANSPORT TAB */}
+            {activeTab === "transport" && (
+              <>
+                {bookingConfirmed && (
+                  <div className="rounded-2xl bg-gradient-to-r from-emerald-950/70 to-teal-950/70 border border-emerald-500/40 p-5 shadow-xl">
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="flex items-center gap-3">
+                        <div className="h-10 w-10 rounded-full bg-emerald-500/20 flex items-center justify-center border border-emerald-500/30">
+                          <CheckCircle2 className="h-5 w-5 text-emerald-400" />
+                        </div>
+                        <div>
+                          <span className="text-[10px] font-bold text-emerald-400 uppercase tracking-wider">
+                            Booking Confirmed
+                          </span>
+                          <h3 className="text-base font-bold text-white">
+                            Reference: {bookingConfirmed.bookingReference}
+                          </h3>
+                        </div>
+                      </div>
+                      <div className="text-right">
+                        <div className="text-lg font-bold text-emerald-400">
+                          ₹{bookingConfirmed.totalFare}
+                        </div>
+                        <span className="text-[11px] text-slate-400">
+                          Simulated Booking (Demo)
+                        </span>
+                      </div>
+                    </div>
+
+                    {selectedOption && (
+                      <div className="mt-4 pt-4 border-t border-emerald-500/20 grid grid-cols-2 sm:grid-cols-3 gap-3 text-xs">
+                        <div>
+                          <span className="text-slate-400">Service</span>
+                          <p className="font-semibold text-white">
+                            {selectedOption.providerName
+                              ? `${selectedOption.providerName} `
+                              : ""}
+                            {selectedOption.serviceNumber
+                              ? `${selectedOption.serviceNumber} `
+                              : ""}
+                            • {selectedOption.serviceName}
+                          </p>
+                        </div>
+                        <div>
+                          <span className="text-slate-400">Travel Date</span>
+                          <p className="font-semibold text-white">
+                            {travelSlots?.travelDate || "Not specified"}
+                          </p>
+                        </div>
+                        <div>
+                          <span className="text-slate-400">Route</span>
+                          <p className="font-semibold text-white">
+                            {selectedOption.origin} ({selectedOption.originCode}) →{" "}
+                            {selectedOption.destination} (
+                            {selectedOption.destinationCode})
+                          </p>
+                        </div>
+                        <div>
+                          <span className="text-slate-400">Departure</span>
+                          <p className="font-semibold text-white">
+                            {selectedOption.departureTime} (
+                            {selectedOption.originCode})
+                          </p>
+                        </div>
+                        <div>
+                          <span className="text-slate-400">Arrival</span>
+                          <p className="font-semibold text-white">
+                            {selectedOption.arrivalTime} (
+                            {selectedOption.destinationCode})
+                          </p>
+                        </div>
+                        <div>
+                          <span className="text-slate-400">
+                            Class, Seat & Passengers
+                          </span>
+                          <p className="font-semibold text-white">
+                            {selectedOption.seatClass} • Seat{" "}
+                            {bookingConfirmed.passengers?.[0]?.seatNumber || "TBD"}{" "}
+                            (
+                            {bookingConfirmed.passengers?.length ||
+                              travelSlots?.passengerCount ||
+                              1}{" "}
+                            pax)
+                          </p>
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="mt-4 pt-3 border-t border-emerald-500/20 flex flex-wrap gap-2">
+                      <button
+                        onClick={() =>
+                          handleUserTurn(`Find nearby hotels in ${destLabel}`)
+                        }
+                        className="text-xs px-3 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-200 border border-emerald-500/30 flex items-center gap-1.5 transition-all"
+                      >
+                        <Hotel className="h-3.5 w-3.5" />
+                        Find Nearby Hotels
+                      </button>
+                      <button
+                        onClick={() =>
+                          handleUserTurn(`Show places to visit in ${destLabel}`)
+                        }
+                        className="text-xs px-3 py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-200 border border-cyan-500/30 flex items-center gap-1.5 transition-all"
+                      >
+                        <Landmark className="h-3.5 w-3.5" />
+                        Places to Visit
+                      </button>
+                      <button
+                        onClick={() =>
+                          handleUserTurn(
+                            `Create a 2-day itinerary for ${destLabel}`,
+                          )
+                        }
+                        className="text-xs px-3 py-1.5 rounded-lg bg-blue-500/15 hover:bg-blue-500/25 text-blue-200 border border-blue-500/30 flex items-center gap-1.5 transition-all"
+                      >
+                        <CalendarDays className="h-3.5 w-3.5" />
+                        Create 2-Day Itinerary
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {options.length > 0 && !bookingConfirmed && (
+                  <div className="space-y-4">
+                    <div className="flex items-center justify-between">
+                      <h2 className="text-sm font-semibold text-white flex items-center gap-2">
+                        <Luggage className="h-4 w-4 text-blue-400" />
+                        Available Options ({options.length})
+                      </h2>
+                      <span className="text-xs text-slate-400">
+                        Select a card or speak your choice
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-1 xl:grid-cols-2 gap-3">
+                      {options.map((opt: any, index: number) => {
+                        const isSelected = selectedOption?.id === opt.id;
+                        return (
+                          <div
+                            key={opt.id || index}
+                            onClick={() =>
+                              handleUserTurn(`Select option ${index + 1}`)
+                            }
+                            className={`cursor-pointer rounded-xl border p-4 transition-all relative ${
+                              isSelected
+                                ? "bg-blue-950/50 border-blue-500 ring-1 ring-blue-500/30"
+                                : "bg-slate-900/70 border-slate-800 hover:border-slate-700 hover:bg-slate-900"
+                            }`}
+                          >
+                            {opt.isRecommended && (
+                              <span className="absolute -top-2.5 right-3 bg-gradient-to-r from-blue-600 to-cyan-500 text-white text-[10px] font-bold px-2 py-0.5 rounded-full uppercase tracking-wider">
+                                Top Pick
+                              </span>
+                            )}
+                            <div className="flex items-center justify-between gap-2 mb-2">
+                              <div className="flex items-center gap-2 min-w-0">
+                                {opt.transportMode === "train" && (
+                                  <Train className="h-4 w-4 text-emerald-400 shrink-0" />
+                                )}
+                                {opt.transportMode === "flight" && (
+                                  <Plane className="h-4 w-4 text-blue-400 shrink-0" />
+                                )}
+                                {opt.transportMode === "bus" && (
+                                  <Bus className="h-4 w-4 text-amber-400 shrink-0" />
+                                )}
+                                <span className="text-xs font-semibold text-white truncate">
+                                  #{index + 1} {opt.serviceName}
+                                </span>
+                              </div>
+                              <span className="text-sm font-bold text-emerald-400 shrink-0">
+                                ₹{opt.fare}
+                              </span>
+                            </div>
+
+                            <div className="flex items-center justify-between text-xs text-slate-300 my-2.5">
+                              <div>
+                                <p className="text-base font-bold text-white">
+                                  {opt.departureTime}
+                                </p>
+                                <p className="text-[11px] text-slate-400">
+                                  {opt.originCode}
+                                </p>
+                              </div>
+                              <div className="flex flex-col items-center">
+                                <span className="text-[10px] text-slate-400">
+                                  {opt.duration}
+                                </span>
+                                <div className="w-16 h-[2px] bg-slate-700 relative my-1">
+                                  <div className="absolute left-1/2 -top-1 -translate-x-1/2 h-2 w-2 rounded-full bg-blue-400" />
+                                </div>
+                                <span className="text-[10px] text-slate-500">
+                                  {opt.stops === 0
+                                    ? "Non-stop"
+                                    : `${opt.stops} stops`}
+                                </span>
+                              </div>
+                              <div className="text-right">
+                                <p className="text-base font-bold text-white">
+                                  {opt.arrivalTime}
+                                </p>
+                                <p className="text-[11px] text-slate-400">
+                                  {opt.destinationCode}
+                                </p>
+                              </div>
+                            </div>
+
+                            <div className="mt-3 pt-2 border-t border-slate-800/80 flex items-center justify-between gap-2 text-[11px]">
+                              <span className="text-slate-400 truncate">
+                                {opt.seatClass}
+                              </span>
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                <span
+                                  className={`px-1.5 py-0.5 rounded text-[10px] font-medium border ${
+                                    opt.source === "duffel_sandbox"
+                                      ? "bg-emerald-500/10 text-emerald-300 border-emerald-500/30"
+                                      : opt.source === "rapidapi_irctc"
+                                        ? "bg-cyan-500/10 text-cyan-300 border-cyan-500/30"
+                                        : opt.source === "fallback_snapshot"
+                                          ? "bg-amber-500/10 text-amber-300 border-amber-500/30"
+                                          : "bg-slate-800 text-slate-400 border-slate-700"
+                                  }`}
+                                >
+                                  {opt.source === "duffel_sandbox"
+                                    ? "Duffel Sandbox"
+                                    : opt.source === "rapidapi_irctc"
+                                      ? "RapidAPI IRCTC"
+                                      : opt.source === "fallback_snapshot"
+                                        ? "Static Snapshot"
+                                        : "AI Estimated"}
+                                  {opt.cached ? " • Cached" : ""}
+                                </span>
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    {confirmationRequired && selectedOption && (
+                      <div className="p-4 rounded-xl bg-blue-950/40 border border-blue-500/40 flex flex-col sm:flex-row items-center justify-between gap-3">
+                        <div>
+                          <h4 className="text-[11px] font-semibold text-blue-300 uppercase tracking-wider">
+                            Confirm Booking
+                          </h4>
+                          <p className="text-sm text-slate-200">
+                            {selectedOption.serviceName} (
+                            {selectedOption.departureTime}) for ₹
+                            {selectedOption.fare}?
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <button
+                            onClick={() => handleUserTurn("cancel")}
+                            className="px-3 py-1.5 text-xs text-slate-400 hover:text-white rounded-lg border border-slate-700"
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            onClick={() => {
+                              if (selectedOption?.source === "duffel_sandbox") {
+                                handleUserTurn("Yes, confirm and book the ticket");
+                              } else {
+                                handleConfirmBooking();
+                              }
+                            }}
+                            className="px-4 py-1.5 text-xs font-bold text-white bg-blue-600 hover:bg-blue-500 rounded-lg shadow-md shadow-blue-600/30 flex items-center gap-1.5"
+                          >
+                            <ShieldCheck className="h-4 w-4" />
+                            Confirm & Book
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {options.length === 0 && !bookingConfirmed && (
+                  <div className="h-full min-h-[280px] flex flex-col items-center justify-center text-center px-6">
+                    <div className="h-12 w-12 rounded-2xl bg-slate-900 border border-slate-800 flex items-center justify-center mb-3">
+                      <Plane className="h-5 w-5 text-blue-400" />
+                    </div>
+                    <h3 className="text-sm font-semibold text-white">
+                      No transport options yet
+                    </h3>
+                    <p className="text-xs text-slate-400 mt-1 max-w-sm">
+                      Ask Aivon for flights or trains on the left to view live
+                      options, compare fares, and book a simulated ticket.
+                    </p>
+                    <div className="flex flex-wrap justify-center gap-2 mt-4">
+                      {[
+                        "Trains from Nagpur to Mumbai tomorrow",
+                        "Flights from Nagpur to Mumbai tomorrow",
+                        "Trains from Mumbai to Pune tomorrow",
+                      ].map((prompt) => (
+                        <button
+                          key={prompt}
+                          onClick={() => handleUserTurn(prompt)}
+                          className="text-xs px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-blue-600/15 border border-slate-800 hover:border-blue-500/40 text-slate-300 transition-all"
+                        >
+                          {prompt}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </>
+            )}
+
+            {/* HOTELS TAB */}
+            {activeTab === "hotels" && (
+              <>
+                {hotels.length > 0 ? (
+                  <div className="space-y-4">
+                    <div className="flex items-center justify-between">
+                      <h2 className="text-sm font-semibold text-white flex items-center gap-2">
+                        <Hotel className="h-4 w-4 text-emerald-400" />
+                        Nearby Hotels ({hotels.length})
+                      </h2>
+                      <span className="text-[11px] text-slate-400">
+                        AI-estimated nightly rates
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-1 xl:grid-cols-2 gap-3">
+                      {hotels.map((hotel: any, idx: number) => (
+                        <div
+                          key={hotel.id || idx}
+                          className="rounded-xl border border-slate-800 bg-slate-900/70 p-4 flex flex-col justify-between gap-3 relative hover:border-slate-700 transition-all"
+                        >
+                          {hotel.isRecommended && (
+                            <span className="absolute -top-2 right-3 bg-emerald-600 text-white text-[10px] font-bold px-2 py-0.5 rounded-full uppercase">
+                              Recommended
+                            </span>
+                          )}
+                          <div>
+                            <div className="flex items-start justify-between gap-2">
+                              <h4 className="text-sm font-semibold text-white">
+                                {hotel.name}
+                              </h4>
+                              <span className="flex items-center gap-0.5 text-xs text-amber-400 font-semibold shrink-0">
+                                <Star className="h-3 w-3 fill-amber-400" />
+                                {hotel.rating}
+                              </span>
+                            </div>
+                            <p className="text-xs text-slate-400 mt-0.5">
+                              {hotel.area} • {hotel.distanceFromCenter}
+                            </p>
+                            <div className="flex flex-wrap gap-1 mt-2.5">
+                              {(hotel.amenities || [])
+                                .slice(0, 4)
+                                .map((a: string, i: number) => (
+                                  <span
+                                    key={i}
+                                    className="text-[10px] px-2 py-0.5 rounded-md bg-slate-800 text-slate-300"
+                                  >
+                                    {a}
+                                  </span>
+                                ))}
+                            </div>
+                          </div>
+                          <div className="flex items-center justify-between pt-2.5 border-t border-slate-800/80">
+                            <span className="text-sm font-bold text-emerald-400">
+                              ₹{hotel.pricePerNight}
+                              <span className="text-[10px] font-normal text-slate-400">
+                                /night
+                              </span>
+                            </span>
+                            <button
+                              onClick={() =>
+                                handleUserTurn(
+                                  `Include ${hotel.name} in my itinerary for ${hotel.city}`,
+                                )
+                              }
+                              className="text-[11px] px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-emerald-600/20 text-slate-200 hover:text-emerald-300 border border-slate-700 transition-all"
+                            >
+                              Plan around hotel
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="h-full min-h-[280px] flex flex-col items-center justify-center text-center px-6">
+                    <div className="h-12 w-12 rounded-2xl bg-slate-900 border border-slate-800 flex items-center justify-center mb-3">
+                      <Hotel className="h-5 w-5 text-emerald-400" />
+                    </div>
+                    <h3 className="text-sm font-semibold text-white">
+                      No hotels loaded yet
+                    </h3>
+                    <p className="text-xs text-slate-400 mt-1 max-w-sm">
+                      Discover budget, mid-range, or boutique stays near{" "}
+                      {destLabel}.
+                    </p>
+                    <button
+                      onClick={() =>
+                        handleUserTurn(`Find nearby hotels in ${destLabel}`)
+                      }
+                      className="mt-4 text-xs px-3.5 py-2 rounded-lg bg-emerald-600/15 hover:bg-emerald-600/25 border border-emerald-500/30 text-emerald-200 transition-all"
+                    >
+                      Find Hotels in {destLabel}
+                    </button>
+                  </div>
+                )}
+              </>
+            )}
+
+            {/* PLACES TAB */}
+            {activeTab === "places" && (
+              <>
+                {places.length > 0 ? (
+                  <div className="space-y-4">
+                    <div className="flex items-center justify-between">
+                      <h2 className="text-sm font-semibold text-white flex items-center gap-2">
+                        <Landmark className="h-4 w-4 text-cyan-400" />
+                        Places to Visit ({places.length})
+                      </h2>
+                      <span className="text-[11px] text-slate-400">
+                        Top attractions & experiences
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-1 xl:grid-cols-2 gap-3">
+                      {places.map((place: any, idx: number) => (
+                        <div
+                          key={place.id || idx}
+                          className="rounded-xl border border-slate-800 bg-slate-900/70 p-4 hover:border-slate-700 transition-all"
+                        >
+                          <div className="flex items-center justify-between gap-2 mb-1.5">
+                            <h4 className="text-sm font-semibold text-white">
+                              {place.name}
+                            </h4>
+                            <span className="text-[10px] px-2 py-0.5 rounded-full bg-cyan-500/10 text-cyan-300 border border-cyan-500/20 shrink-0">
+                              {place.category}
+                            </span>
+                          </div>
+                          <p className="text-xs text-slate-400 leading-relaxed">
+                            {place.description}
+                          </p>
+                          <div className="mt-3 pt-2 border-t border-slate-800/80 flex items-center justify-between text-[11px] text-slate-400">
+                            <span>{place.bestTimeToVisit}</span>
+                            <span>
+                              {place.estimatedDuration} • {place.entryFee}
+                            </span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="h-full min-h-[280px] flex flex-col items-center justify-center text-center px-6">
+                    <div className="h-12 w-12 rounded-2xl bg-slate-900 border border-slate-800 flex items-center justify-center mb-3">
+                      <Landmark className="h-5 w-5 text-cyan-400" />
+                    </div>
+                    <h3 className="text-sm font-semibold text-white">
+                      No places loaded yet
+                    </h3>
+                    <p className="text-xs text-slate-400 mt-1 max-w-sm">
+                      Explore top attractions, heritage spots, and local
+                      experiences around {destLabel}.
+                    </p>
+                    <button
+                      onClick={() =>
+                        handleUserTurn(`Places to visit in ${destLabel}`)
+                      }
+                      className="mt-4 text-xs px-3.5 py-2 rounded-lg bg-cyan-600/15 hover:bg-cyan-600/25 border border-cyan-500/30 text-cyan-200 transition-all"
+                    >
+                      Explore Places in {destLabel}
+                    </button>
+                  </div>
+                )}
+              </>
+            )}
+
+            {/* ITINERARY TAB */}
+            {activeTab === "itinerary" && (
+              <>
+                {itinerary ? (
+                  <div className="space-y-4">
+                    <div className="rounded-2xl bg-slate-900/70 border border-blue-500/30 p-5">
+                      <h2 className="text-sm font-semibold text-white flex items-center gap-2">
+                        <CalendarDays className="h-4 w-4 text-blue-400" />
+                        {itinerary.title}
+                      </h2>
+                      <p className="text-xs text-slate-400 mt-1">
+                        {itinerary.totalDays}-day plan for{" "}
+                        {itinerary.destination}
+                        {itinerary.estimatedBudget
+                          ? ` • Est. budget: ${itinerary.estimatedBudget}`
+                          : ""}
+                      </p>
+                    </div>
+                    <div className="space-y-3">
+                      {(itinerary.days || []).map((day: any) => (
+                        <div
+                          key={day.day}
+                          className="rounded-xl border border-slate-800 bg-slate-900/70 p-4 space-y-2 text-xs"
+                        >
+                          <h4 className="font-semibold text-blue-300 text-sm">
+                            Day {day.day}: {day.title}
+                          </h4>
+                          <p className="text-slate-300">
+                            <span className="text-slate-500 font-medium">
+                              Morning:{" "}
+                            </span>
+                            {day.morning}
+                          </p>
+                          <p className="text-slate-300">
+                            <span className="text-slate-500 font-medium">
+                              Afternoon:{" "}
+                            </span>
+                            {day.afternoon}
+                          </p>
+                          <p className="text-slate-300">
+                            <span className="text-slate-500 font-medium">
+                              Evening:{" "}
+                            </span>
+                            {day.evening}
+                          </p>
+                          <p className="text-emerald-400/90 text-[11px] pt-1 border-t border-slate-800/80">
+                            Tip: {day.tips}
+                          </p>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="h-full min-h-[280px] flex flex-col items-center justify-center text-center px-6">
+                    <div className="h-12 w-12 rounded-2xl bg-slate-900 border border-slate-800 flex items-center justify-center mb-3">
+                      <CalendarDays className="h-5 w-5 text-blue-400" />
+                    </div>
+                    <h3 className="text-sm font-semibold text-white">
+                      No itinerary created yet
+                    </h3>
+                    <p className="text-xs text-slate-400 mt-1 max-w-sm">
+                      Generate a practical day-by-day schedule for {destLabel}{" "}
+                      combining your arrival, hotel, and nearby places.
+                    </p>
+                    <button
+                      onClick={() =>
+                        handleUserTurn(
+                          `Create a 2-day itinerary for ${destLabel}`,
+                        )
+                      }
+                      className="mt-4 text-xs px-3.5 py-2 rounded-lg bg-blue-600/15 hover:bg-blue-600/25 border border-blue-500/30 text-blue-200 transition-all"
+                    >
+                      Create 2-Day Itinerary for {destLabel}
+                    </button>
+                  </div>
+                )}
+              </>
+            )}
           </div>
         </section>
       </main>

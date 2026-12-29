@@ -400,6 +400,10 @@ export default defineSchema({
     }),
     searchResults: v.optional(v.string()), // Serialized JSON array of TravelOption
     selectedOption: v.optional(v.string()), // Serialized JSON TravelOption
+    hotelResults: v.optional(v.string()), // Serialized JSON array of HotelOption
+    placesResults: v.optional(v.string()), // Serialized JSON array of PlaceToVisit
+    itinerary: v.optional(v.string()), // Serialized JSON TravelItinerary
+    conversationHistory: v.optional(v.string()), // Serialized JSON array of { role, content }
     confirmationRequired: v.boolean(),
     confirmedAt: v.optional(v.number()),
     bookingReference: v.optional(v.string()),
@@ -439,6 +443,7 @@ export default defineSchema({
       })
     ),
     status: v.union(v.literal("confirmed"), v.literal("cancelled"), v.literal("pending")),
+    source: v.optional(v.string()),
     idempotencyKey: v.string(),
     createdAt: v.number(),
     updatedAt: v.number(),
@@ -446,6 +451,22 @@ export default defineSchema({
     .index("by_organization_id", ["organizationId"])
     .index("by_booking_reference", ["bookingReference"])
     .index("by_idempotency_key", ["idempotencyKey"]),
+
+  travelSearchCache: defineTable({
+    cacheKey: v.string(), // e.g. flights:NAG:BOM:2026-12-30:1 or trains:NGP:CSMT:wed
+    provider: v.union(
+      v.literal("duffel_sandbox"),
+      v.literal("rapidapi_irctc"),
+      v.literal("fallback_snapshot"),
+      v.literal("llm_estimate")
+    ),
+    payload: v.string(), // Serialized JSON array of TravelOption
+    hitCount: v.number(),
+    createdAt: v.number(),
+    expiresAt: v.number(),
+  })
+    .index("by_cache_key", ["cacheKey"])
+    .index("by_expires_at", ["expiresAt"]),
 
   aiAuditEvents: defineTable({
     organizationId: v.string(),
