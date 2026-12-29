@@ -137,9 +137,11 @@ Aivon/
 │   │       ├── http.ts                # HTTP action handlers (Clerk Svix + Vapi webhooks)
 │   │       ├── crons.ts               # Scheduled maintenance (cache, RAG manifests, memory)
 │   │       ├── constants.ts           # 24h session TTL constants (SESSION_DURATION_MS)
-│   │       ├── public/                # Public endpoints (contactSessions, messages, queue, audit, travel, voiceSettings, ...)
-│   │       ├── private/               # Clerk-authenticated endpoints (files, secrets, queue, audit, evaluations, jobs, voiceSettings, ...)
+│   │       ├── public/                # Public endpoints (contactSessions, messages [async scheduler], queue, audit, travel, voiceSettings, ...)
+│   │       ├── private/               # Clerk-authenticated endpoints (files, secrets, queue, audit, evaluations, jobs, voiceSettings, vapi [controlLiveCall + getLiveCallListenUrl], ...)
 │   │       ├── system/                # Internal-only functions and AI execution engines
+│   │       │   ├── messages.ts        # Async agent turn worker (processAgentTurn)
+│   │       │   ├── ragManifests.ts    # Persisted documentManifests CRUD & stale reconciliation
 │   │       │   ├── queue.ts           # Atomic FIFO + Priority queue matching & AI summary
 │   │       │   └── ai/
 │   │       │       ├── agents/        # supportAgent.ts (gpt-4o-mini singleton)
@@ -493,12 +495,13 @@ pnpm typecheck
 
 ### 1. End-User Message to AI Response & Async Evaluation
 
-1. **Visitor Submission:** The widget calls `public/messages.ts:create` with `{ prompt, threadId, contactSessionId, sessionToken?, idempotencyKey? }`.
-2. **Validation & Security Guards:** Verifies optional HMAC-SHA256 `sessionToken`, session expiration, conversation ownership, resolved-state lock, idempotency key (`orchestrationExecutions`), subscription/free-tier message limits, sliding-window rate limits (`keyedRateLimits`), and screens input via `ModerationPipeline` (21+ prompt injection heuristics).
-3. **Multi-Agent Orchestration (`orchestrateConversationTurn`):** Checks `semanticAnswerCache` for instant FAQ hits, classifies intent via `ConversationRouter`, and dispatches through `CapabilityRegistry` (`supportAgent` with `search`, `escalateConversation`, `resolveConversation`).
-4. **Hybrid Retrieval:** `search` combines sparse BM25 and dense vector search (`text-embedding-3-small`), fuses candidates via Reciprocal Rank Fusion ($k=60$), and records forensic lineage in `ragLineageRecords`.
-5. **Async LLM-as-a-Judge Evaluation:** `orchestration/registry.ts` schedules `internal.system.ai.evaluation.actions.evaluateInteraction` (`ctx.scheduler.runAfter(0, ...)`), scoring faithfulness, answer/context relevance, completeness, citation validity, and policy compliance (`rubric 2026.1`) with zero impact on user response latency. Low scores auto-flag `needsHumanReview: true` for operator review.
-6. **Reactive Push:** Convex's reactive engine automatically pushes assistant messages, queue changes, and evaluation records down to both widget and operator dashboard WebSockets.
+1. **Visitor Submission (Immediate Return):** The widget calls `public/messages.ts:create` with `{ prompt, threadId, contactSessionId, sessionToken?, idempotencyKey? }`.
+2. **Validation & Security Guards:** Verifies optional HMAC-SHA256 `sessionToken`, session expiration, conversation ownership, resolved-state lock, idempotency key (`orchestrationExecutions`), subscription/free-tier message limits, sliding-window rate limits (`keyedRateLimits`), tenant quota admission (`checkAndAdmit`), and screens input via `ModerationPipeline` (21+ prompt injection heuristics).
+3. **Async Scheduling (`ctx.scheduler.runAfter(0, ...)`):** Saves the user message, updates `lastMessage*`, schedules `internal.system.messages.processAgentTurn`, and **returns immediately** (`{ deduplicated: false, status: "queued" }`) without blocking on LLM APIs.
+4. **Multi-Agent Orchestration (`system/messages.ts:processAgentTurn`):** Runs `orchestrateConversationTurn` (checks `semanticAnswerCache`, classifies intent via `ConversationRouter`, dispatches via `CapabilityRegistry`). On provider failure after retries/circuit breaker, saves a fallback assistant message and auto-escalates via `internal.system.conversations.escalate`. Always reconciles reserved tokens in `finally`.
+5. **Hybrid Retrieval:** `search` combines sparse BM25 and dense vector search (`text-embedding-3-small`), fuses candidates via Reciprocal Rank Fusion ($k=60$), and records forensic lineage in `ragLineageRecords`.
+6. **Async LLM-as-a-Judge Evaluation:** `orchestration/registry.ts` schedules `internal.system.ai.evaluation.actions.evaluateInteraction` (`ctx.scheduler.runAfter(0, ...)`), scoring faithfulness (`temperature: 0`), relevance, completeness, citation validity, and policy compliance (`rubric 2026.1`). Low scores auto-flag `needsHumanReview: true` for operator review.
+7. **Reactive Push:** Convex's reactive engine automatically pushes assistant messages, queue changes, and evaluation records down to both widget and operator dashboard WebSockets.
 
 ### 2. Human Support Queue Escalation & Assignment
 
@@ -549,7 +552,7 @@ The Convex backend exposes real-time queries, mutations, and actions partitioned
   - `jobs.*` (background job tracking)
   - `voiceSettings.*` (ElevenLabs profile management)
   - `secrets.upsert` (triggers async AWS Secrets Manager write)
-  - `vapi.getAssistants` / `getPhoneNumbers`
+  - `vapi.getAssistants` / `getPhoneNumbers` / `controlLiveCall` / `getLiveCallListenUrl`
 - **`http.ts` (External Webhooks):**
   - `POST /clerk-webhook` — Svix-verified webhook updating org membership caps and subscription tiers.
   - `POST /vapi-webhook` — Timing-safe `x-vapi-secret`-verified webhook handling voice `tool-calls`, live `status-update` mirroring into `supportCalls`, and `end-of-call-report` transcript persistence.
