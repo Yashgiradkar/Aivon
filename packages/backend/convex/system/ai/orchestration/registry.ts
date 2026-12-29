@@ -2,6 +2,7 @@ import { internal } from "../../../_generated/api";
 import { supportAgent } from "../agents/supportAgent";
 import { SUPPORT_AGENT_PROMPT } from "../constants";
 import { executeUnifiedRetrieval } from "../rag/unifiedSearch";
+import { extractRetrievalQuestion } from "../rag/queryNormalizer";
 import {
   CapabilityDefinition,
   CapabilityContext,
@@ -66,7 +67,7 @@ export const KnowledgeRetrievalCapability: CapabilityDefinition = {
         conversationId: context.conversationId,
         threadId: context.threadId,
         source: context.channel === "voice" ? "voice" : "chat",
-        limit: 4,
+        limit: 6,
       });
 
       const citations: EvidenceCitation[] = retrieval.evidenceItems.map((item) => ({
@@ -102,6 +103,7 @@ export const KnowledgeRetrievalCapability: CapabilityDefinition = {
         },
       };
     } catch (err: any) {
+      console.error("[SupportAgentCapability] generateText failed:", err);
       if (ctx && typeof ctx.runAction === "function") {
         try {
           const mockRes = await ctx.runAction("mock_retrieval", { query });
@@ -145,8 +147,8 @@ export const SupportAgentCapability: CapabilityDefinition = {
   description: "Generates grounded conversational customer responses using GPT-4o-mini and verified knowledge",
   isReadOnly: false,
   requiresApproval: false,
-  defaultTimeoutMs: 15000,
-  timeoutMs: 15000,
+  defaultTimeoutMs: 30000,
+  timeoutMs: 30000,
   maxRetries: 1,
   supportedChannels: ["chat", "voice", "operator"],
   execute: async (ctx, context, inputArgs): Promise<NormalizedCapabilityResult> => {
@@ -155,6 +157,14 @@ export const SupportAgentCapability: CapabilityDefinition = {
     const retrievedEvidence = inputArgs?.retrievedEvidence as string | undefined;
 
     const systemSections: string[] = [SUPPORT_AGENT_PROMPT];
+    if (cleanPrompt.length > 800) {
+      const coreQuestion = extractRetrievalQuestion(cleanPrompt);
+      if (coreQuestion && coreQuestion.length < cleanPrompt.length) {
+        systemSections.push(
+          `## Long Message Focus (Internal Instruction)\nThe customer's message contains long or repeated filler text. Do NOT comment on the repetition. Answer their core question directly using the retrieved evidence: "${coreQuestion}"`
+        );
+      }
+    }
     if (context.memoryContext) {
       systemSections.push(
         `## Customer Long-Term Memory (Internal Context — never quote raw tags or expose as user message)\n${context.memoryContext}`
@@ -167,53 +177,92 @@ export const SupportAgentCapability: CapabilityDefinition = {
     }
     const systemPrompt = systemSections.join("\n\n");
 
-    const tools = {
-      escalateConversationTool: escalateConversation,
-      resolveConversationTool: resolveConversation,
-      searchTool: search,
-    };
+    const tools: Parameters<typeof supportAgent.generateText>[2]["tools"] =
+      retrievedEvidence
+        ? {
+            escalateConversationTool: escalateConversation,
+          }
+        : {
+            escalateConversationTool: escalateConversation,
+            resolveConversationTool: resolveConversation,
+            searchTool: search,
+          };
 
     try {
-      const response = context.promptMessageId
-        ? await supportAgent.generateText(
-            ctx,
-            { threadId: context.threadId },
-            {
-              promptMessageId: context.promptMessageId,
-              system: systemPrompt,
-              temperature: 0.2,
-              maxSteps: 5,
-              tools,
-            },
-            {
-              storageOptions: { saveMessages: "none" },
-              contextOptions: { recentMessages: 20, excludeToolMessages: true },
-            }
-          )
-        : await supportAgent.generateText(
-            ctx,
-            { threadId: context.threadId },
-            {
-              prompt: cleanPrompt,
-              system: systemPrompt,
-              temperature: 0.2,
-              maxSteps: 5,
-              tools,
-            },
-            {
-              contextOptions: { recentMessages: 20, excludeToolMessages: true },
-            }
-          );
+      const shouldStream = context.channel === "chat";
+      let rawText = "";
+      let toolCalls: Array<{ toolName?: string }> = [];
+      let assistantSavedInThread = false;
 
-      const finalOutput =
-        response.text && response.text.trim().length > 0
-          ? response.text
-          : "";
+      if (shouldStream && context.promptMessageId) {
+        const streamResult = await supportAgent.streamText(
+          ctx,
+          { threadId: context.threadId },
+          {
+            promptMessageId: context.promptMessageId,
+            system: systemPrompt,
+            temperature: 0.2,
+            maxSteps: 5,
+            tools,
+          },
+          {
+            storageOptions: { saveMessages: "none" },
+            contextOptions: { recentMessages: 20, excludeToolMessages: true },
+            saveStreamDeltas: {
+              chunking: "word",
+              throttleMs: 80,
+            },
+          }
+        );
+
+        await streamResult.consumeStream();
+        rawText = (await streamResult.text) ?? "";
+        toolCalls = ((await streamResult.toolCalls) as Array<{ toolName?: string }>) ?? [];
+        assistantSavedInThread = Boolean(rawText.trim().length > 0);
+      } else {
+        const response = context.promptMessageId
+          ? await supportAgent.generateText(
+              ctx,
+              { threadId: context.threadId },
+              {
+                promptMessageId: context.promptMessageId,
+                system: systemPrompt,
+                temperature: 0.2,
+                maxSteps: 5,
+                tools,
+              },
+              {
+                storageOptions: { saveMessages: "none" },
+                contextOptions: { recentMessages: 20, excludeToolMessages: true },
+              }
+            )
+          : await supportAgent.generateText(
+              ctx,
+              { threadId: context.threadId },
+              {
+                prompt: cleanPrompt,
+                system: systemPrompt,
+                temperature: 0.2,
+                maxSteps: 5,
+                tools,
+              },
+              {
+                contextOptions: { recentMessages: 20, excludeToolMessages: true },
+              }
+            );
+
+        rawText = response.text ?? "";
+        toolCalls =
+          (response as { toolCalls?: Array<{ toolName?: string }> }).toolCalls ?? [];
+        assistantSavedInThread =
+          !context.promptMessageId && Boolean(rawText.trim().length > 0);
+      }
+
+      const finalOutput = rawText.trim().length > 0 ? rawText : "";
 
       // Safety guard: if the agent invoked resolveConversationTool during this turn
       // but returned an empty closing message, provide a deterministic closing message
       // so the customer is never left in a locked thread with no reply.
-      const toolCalls = (response as { toolCalls?: Array<{ toolName?: string }> }).toolCalls ?? [];
       const calledResolve = toolCalls.some(
         (tc) => tc?.toolName === "resolveConversationTool"
       );
@@ -227,12 +276,12 @@ export const SupportAgentCapability: CapabilityDefinition = {
         output: safeOutput,
         latencyMs: Date.now() - startTime,
         metadata: {
-          assistantSavedInThread:
-            !context.promptMessageId && Boolean(safeOutput.trim().length > 0),
+          assistantSavedInThread,
           calledResolve,
         },
       };
     } catch (err: any) {
+      console.error("[SupportAgentCapability] generateText failed:", err);
       if (ctx && typeof ctx.runAction === "function") {
         try {
           const mockRes = await ctx.runAction("mock_support", { prompt: cleanPrompt });

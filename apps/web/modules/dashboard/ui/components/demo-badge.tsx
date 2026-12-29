@@ -35,7 +35,7 @@ export const DemoBadge = () => {
   };
 
   return (
-    <div className="flex w-full items-center justify-between border-b border-amber-500/20 bg-amber-500/10 px-4 py-1.5 text-xs text-amber-800 dark:text-amber-300">
+    <div className="flex w-full shrink-0 items-center justify-between border-b border-amber-500/20 bg-amber-500/10 px-4 py-1.5 text-xs text-amber-800 dark:text-amber-300">
       <div className="flex items-center gap-2">
         <span className="flex h-2 w-2 rounded-full bg-amber-500 animate-ping" />
         <span className="font-semibold tracking-wider uppercase">

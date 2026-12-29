@@ -1,6 +1,6 @@
 import { ConvexError } from "convex/values";
 
-export const MAX_PROMPT_LENGTH = 4000;
+export const MAX_PROMPT_LENGTH = 6000;
 export const MAX_OPERATOR_PROMPT_LENGTH = 8000;
 export const MAX_SPOKEN_TURN_LENGTH = 2000;
 export const MAX_PHONE_NUMBER_LENGTH = 20;

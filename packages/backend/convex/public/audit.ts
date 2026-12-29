@@ -1,4 +1,4 @@
-import { ConvexError, v } from "convex/values";
+import { v } from "convex/values";
 import { query } from "../_generated/server";
 
 export const getLineageForConversation = query({
@@ -12,34 +12,9 @@ export const getLineageForConversation = query({
       return [];
     }
 
-    const conversation = await ctx.db.get(args.conversationId);
-    if (
-      !conversation ||
-      conversation.contactSessionId !== contactSession._id ||
-      conversation.organizationId !== contactSession.organizationId
-    ) {
-      return [];
-    }
-
-    const records = await ctx.db
-      .query("ragLineageRecords")
-      .withIndex("by_conversation_id", (q) =>
-        q.eq("conversationId", args.conversationId),
-      )
-      .filter((q) => q.eq(q.field("organizationId"), conversation.organizationId))
-      .order("desc")
-      .take(20);
-
-    return records.map((record) => ({
-      _id: record._id,
-      traceId: record.traceId,
-      userQuery: record.userQuery,
-      channel: record.channel,
-      effectiveStrategy: record.effectiveStrategy,
-      retrievedEvidence: record.retrievedEvidence,
-      hasEvidence: record.hasEvidence,
-      timestamp: record.timestamp,
-    }));
+    // Source attribution and retrieved document metadata are restricted to operators and admins.
+    // Return an empty list rather than throwing so any stale/cached widget client degrades gracefully.
+    return [];
   },
 });
 

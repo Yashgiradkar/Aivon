@@ -25,6 +25,10 @@ export class StructureChunker {
     const text = page.text.trim();
     if (!text) return [];
 
+    // Extract optional printed page label embedded in page text
+    const printedPageMatch = text.match(/\[Printed Page:\s*([^\]]+)\]/i);
+    const printedPage = printedPageMatch?.[1]?.trim();
+
     // Parse blocks from page text, identifying tables, code blocks, and paragraphs
     const rawBlocks = this.extractBlocks(text);
     const chunks: StructuredChunk[] = [];
@@ -33,14 +37,22 @@ export class StructureChunker {
     let chunkIndex = 0;
     let isCurrentTable = false;
 
+    const buildHeaderPrefix = () => {
+      const parts: string[] = [];
+      if (currentHeadings.length > 0) {
+        parts.push(`[Section: ${currentHeadings.join(" > ")}]`);
+      }
+      parts.push(`[PDF Page: ${page.pageNumber}]`);
+      if (printedPage) {
+        parts.push(`[Printed Page: ${printedPage}]`);
+      }
+      return parts.join(" ") + "\n";
+    };
+
     const flushChunk = () => {
       const cleanText = currentChunkText.trim();
       if (cleanText.length > 0) {
-        // Prepend contextual heading tag if present
-        const headingContext =
-          currentHeadings.length > 0
-            ? `[Section: ${currentHeadings.join(" > ")}]\n`
-            : "";
+        const headingContext = buildHeaderPrefix();
         const fullSearchableText = cleanText.startsWith("[Section:")
           ? cleanText
           : `${headingContext}${cleanText}`;
@@ -58,6 +70,8 @@ export class StructureChunker {
           isTable: isCurrentTable,
           metadata: {
             pageNumber: page.pageNumber,
+            pdfPage: page.pageNumber,
+            ...(printedPage ? { printedPage } : {}),
             chunkIndex,
             chunkHash,
             isTable: isCurrentTable,
@@ -80,14 +94,35 @@ export class StructureChunker {
         continue;
       }
 
-      // If block is a self-contained table, preserve it intact without slicing mid-table
+      // If block is a table, split multi-row tables into ONE chunk per row with header context
       if (block.type === "table") {
         if (currentChunkText.length > 0) {
           flushChunk();
         }
-        currentChunkText = block.content;
-        isCurrentTable = true;
-        flushChunk();
+        const tableLines = block.content
+          .split("\n")
+          .map((l) => l.trim())
+          .filter(Boolean);
+        const headerLine = tableLines[0];
+        const hasSeparator =
+          tableLines.length > 1 && /^\|[\s:-]+\|/.test(tableLines[1] || "");
+        const separatorLine = hasSeparator ? tableLines[1] : undefined;
+        const dataRows = tableLines.slice(hasSeparator ? 2 : 1);
+
+        if (headerLine && dataRows.length > 1) {
+          for (const row of dataRows) {
+            if (!row.replace(/[\s|:-]/g, "")) continue;
+            currentChunkText = [headerLine, separatorLine, row]
+              .filter(Boolean)
+              .join("\n");
+            isCurrentTable = true;
+            flushChunk();
+          }
+        } else {
+          currentChunkText = block.content;
+          isCurrentTable = true;
+          flushChunk();
+        }
         continue;
       }
 
@@ -100,6 +135,15 @@ export class StructureChunker {
         if (currentChunkText.length >= maxChunkSize) {
           flushChunk();
         }
+        continue;
+      }
+
+      // Keep NOTE / Footnote paragraphs attached to their parent clause even if slightly over target size
+      const isNoteBlock = /^(?:NOTE(?:\s+\d+)?[:.]?\s|Footnote[:.]?\s|\[\d+\]\s)/i.test(
+        block.content.trim(),
+      );
+      if (isNoteBlock && currentChunkText.length > 0) {
+        currentChunkText += "\n\n" + block.content;
         continue;
       }
 
@@ -129,6 +173,79 @@ export class StructureChunker {
 
     flushChunk();
     return chunks;
+  }
+
+  /**
+   * Builds generic document outline chunks summarizing headings, sections,
+   * and item/table-row counts so structural and counting queries stay grounded.
+   */
+  static buildOutlineChunks(
+    pages: PageUnit[],
+    documentKey: string,
+  ): StructuredChunk[] {
+    const headings: string[] = [];
+    let totalTableRows = 0;
+    let totalNumberedItems = 0;
+    const sectionItems: string[] = [];
+
+    for (const page of pages) {
+      const lines = page.text.split("\n");
+      for (const line of lines) {
+        const trimmed = line.trim();
+        const headingMatch = trimmed.match(/^(#{1,4})\s+(.+)$/);
+        if (headingMatch?.[2]) {
+          headings.push(`- ${headingMatch[2].trim()} (PDF p.${page.pageNumber})`);
+        }
+        if (
+          trimmed.startsWith("|") &&
+          trimmed.endsWith("|") &&
+          !/^\|[\s:-]+\|/.test(trimmed)
+        ) {
+          totalTableRows++;
+        }
+        if (/^(?:\[\d+\]|\d+\.)\s+\S/.test(trimmed)) {
+          totalNumberedItems++;
+          sectionItems.push(`${trimmed.slice(0, 120)} (PDF p.${page.pageNumber})`);
+        }
+      }
+    }
+
+    if (headings.length === 0 && sectionItems.length === 0) {
+      return [];
+    }
+
+    const outlineText = [
+      `[Section: Document Outline & Counts] [PDF Page: 1]`,
+      `Total Pages: ${pages.length}`,
+      `Total Headings: ${headings.length}`,
+      `Total Table Lines (incl. headers): ${totalTableRows}`,
+      `Total Numbered Items: ${totalNumberedItems}`,
+      headings.length > 0 ? `\nHeadings:\n${headings.slice(0, 80).join("\n")}` : "",
+    ]
+      .filter(Boolean)
+      .join("\n");
+
+    const chunkHash = computeContentHash(outlineText);
+    return [
+      {
+        id: `${documentKey}_outline_c0`,
+        documentKey,
+        pageNumber: 1,
+        section: "Document Outline & Counts",
+        headingPath: ["Document Outline & Counts"],
+        chunkIndex: 0,
+        text: outlineText,
+        chunkHash,
+        isTable: false,
+        metadata: {
+          pageNumber: 1,
+          pdfPage: 1,
+          chunkIndex: 0,
+          chunkHash,
+          isOutline: true,
+        },
+      },
+    ];
   }
 
   /**

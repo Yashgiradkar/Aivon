@@ -174,7 +174,7 @@ export const ContactPanel = () => {
   }
 
   return (
-    <div className="flex h-full w-full flex-col bg-background text-foreground">
+    <div className="flex h-full min-h-0 w-full flex-col overflow-y-auto bg-background text-foreground">
       <div className="flex flex-col gap-y-4 p-4">
         <div className="flex items-center gap-x-2">
           <DicebearAvatar

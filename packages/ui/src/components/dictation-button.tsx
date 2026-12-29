@@ -171,6 +171,7 @@ export const DictationButton = ({
       title={title}
       className={cn(
         showLabel ? "h-8 gap-1.5 px-2.5 text-xs" : "h-8 w-8",
+        !isListening && "text-foreground/80 hover:bg-primary/10 hover:text-primary",
         isListening && "animate-pulse",
         className,
       )}

@@ -1,6 +1,10 @@
 import { internal } from "../../../_generated/api";
 import rag, { getTieredNamespace, ragLarge } from "../rag";
-import { normalizeSearchQuery, cleanDenseQuery } from "./queryNormalizer";
+import {
+  normalizeSearchQuery,
+  cleanDenseQuery,
+  extractRetrievalQuestion,
+} from "./queryNormalizer";
 import { routeQuery, RetrievalStrategy, QueryClassification } from "./queryRouter";
 import { BM25Index, TenantBM25Cache } from "./bm25";
 import { normalizeCandidates, FusedCandidate } from "./fusion";
@@ -144,9 +148,11 @@ export async function executeUnifiedRetrieval(
     source?: "chat" | "voice";
   }
 ): Promise<UnifiedSearchResult> {
-  const { organizationId: orgId, query, limit = 4, conversationId, threadId, source = "chat" } = options;
+  const { organizationId: orgId, limit = 6, conversationId, threadId, source = "chat" } = options;
+  const query = extractRetrievalQuestion(options.query);
   const normalizedQuery = normalizeSearchQuery(query);
   const intent = detectQueryIntent(query);
+  const candidatePoolLimit = 20;
 
   // 1. Query-Aware Classification & Retrieval Routing Policy
   const routing: QueryClassification = routeQuery(query);
@@ -187,22 +193,57 @@ export async function executeUnifiedRetrieval(
   const startTime = Date.now();
 
   // 3. Retrieval Execution Branch Helpers
+  // Generic lightweight query expansion for informal/scenario questions with no hard code.
+  // Improves recall when user wording differs from formal document terminology.
+  let expandedQuery = query;
+  if (
+    !routing.features.hasExactCode &&
+    !routing.features.hasSectionRef &&
+    query.split(/\s+/).length >= 3 &&
+    query.length <= 240
+  ) {
+    try {
+      const { generateText } = await import("ai");
+      const { openai } = await import("@ai-sdk/openai");
+      const { text: terms } = await generateText({
+        model: openai("gpt-4o-mini"),
+        maxTokens: 48,
+        temperature: 0,
+        system:
+          "Given a user support or compliance question, output 5-8 concise formal/technical search keywords or synonyms that would appear in policies, standards, or manuals. Output ONLY space-separated keywords, no sentences.",
+        prompt: query,
+      });
+      const cleaned = terms?.replace(/[\r\n,]+/g, " ").trim();
+      if (cleaned) {
+        expandedQuery = `${query} ${cleaned}`;
+      }
+    } catch {
+      // Non-fatal: continue with raw query
+    }
+  }
+
   const executeDense = async () => {
     try {
-      const denseQuery = cleanDenseQuery(query) || query;
+      const denseQuery = cleanDenseQuery(expandedQuery) || expandedQuery;
       const largeNamespace = getTieredNamespace(orgId, "large");
       const [stdNs, largeNs] = await Promise.all([
         rag.getNamespace(ctx, { namespace: orgId }),
         ragLarge.getNamespace(ctx, { namespace: largeNamespace }),
       ]);
 
-      const searchLimit = Math.max(limit + 2, 6);
+      const searchLimit = Math.max(candidatePoolLimit, limit * 3);
       const searches: Promise<{
         entries?: Array<{
           title?: string;
           text?: string;
           score?: number;
           entryId?: string;
+        }>;
+        results?: Array<{
+          entryId?: string;
+          order?: number;
+          score?: number;
+          content?: Array<{ text?: string }>;
         }>;
       }>[] = [];
 
@@ -212,7 +253,7 @@ export async function executeUnifiedRetrieval(
             namespace: orgId,
             query: denseQuery,
             limit: searchLimit,
-          }),
+          }) as any,
         );
       }
       if (largeNs) {
@@ -221,7 +262,7 @@ export async function executeUnifiedRetrieval(
             namespace: largeNamespace,
             query: denseQuery,
             limit: searchLimit,
-          }),
+          }) as any,
         );
       }
 
@@ -230,9 +271,47 @@ export async function executeUnifiedRetrieval(
       }
 
       const settled = await Promise.all(searches);
-      return settled
-        .flatMap((res) => res.entries || [])
-        .sort((a, b) => (b.score ?? 0) - (a.score ?? 0));
+      const hits: Array<{ title?: string; text?: string; score?: number; entryId?: string; id?: string }> = [];
+
+      for (const res of settled) {
+        const entryTitleById = new Map<string, string>();
+        for (const e of res.entries || []) {
+          if (e.entryId) {
+            entryTitleById.set(String(e.entryId), e.title || "Knowledge Document");
+          }
+        }
+
+        // Prefer chunk-level results from @convex-dev/rag so multi-page PDFs aren't collapsed to 1 entry
+        if (Array.isArray(res.results) && res.results.length > 0) {
+          for (const r of res.results) {
+            const text = (r.content || [])
+              .map((c) => c?.text || "")
+              .filter(Boolean)
+              .join("\n\n")
+              .trim();
+            if (!text) continue;
+            const entryId = r.entryId ? String(r.entryId) : undefined;
+            hits.push({
+              title: (entryId && entryTitleById.get(entryId)) || "Knowledge Document",
+              text,
+              score: r.score ?? 0.5,
+              entryId,
+              id: entryId && typeof r.order === "number" ? `${entryId}_chunk_${r.order}` : undefined,
+            });
+          }
+        } else {
+          for (const e of res.entries || []) {
+            hits.push({
+              title: e.title,
+              text: e.text,
+              score: e.score,
+              entryId: e.entryId ? String(e.entryId) : undefined,
+            });
+          }
+        }
+      }
+
+      return hits.sort((a, b) => (b.score ?? 0) - (a.score ?? 0));
     } catch (err) {
       console.error("[DenseSearch] Vector search failed:", err);
       return [];
@@ -242,7 +321,11 @@ export async function executeUnifiedRetrieval(
   const executeBM25 = async () => {
     try {
       const index = await getOrBuildTenantBM25Index(ctx, orgId);
-      return index.search(query, Math.max(limit + 2, 6));
+      // Include raw section refs verbatim; use expanded query for informal scenarios
+      const bm25Query = routing.features.hasSectionRef
+        ? query
+        : expandedQuery;
+      return index.search(bm25Query, Math.max(candidatePoolLimit, limit * 3));
     } catch (err) {
       console.error("[BM25Search] Lexical search failed:", err);
       return [];
@@ -292,7 +375,14 @@ export async function executeUnifiedRetrieval(
   }
 
   // 5. Candidate Ranking & Reciprocal Rank Fusion (RRF)
-  let candidateList: Array<{ title: string; text: string; score: number; retrievalSource: "dense" | "bm25" | "hybrid_rrf" }> = [];
+  let candidateList: Array<{
+    title: string;
+    text: string;
+    score: number;
+    retrievalSource: "dense" | "bm25" | "hybrid_rrf";
+    id?: string;
+    entryId?: string;
+  }> = [];
 
   if (denseEntries.length > 0 && bm25Results.length > 0) {
     const fused: FusedCandidate[] = normalizeCandidates(denseEntries, bm25Results, {
@@ -301,12 +391,14 @@ export async function executeUnifiedRetrieval(
       bm25Weight: 1.0,
     });
 
-    // High-recall hybrid pool -> rerank for precision before slicing to final limit
-    const recallPool = fused.slice(0, Math.max(limit * 2, 8)).map((f) => ({
+    // High-recall hybrid pool (top 20) -> rerank for precision -> top 6
+    const recallPool = fused.slice(0, candidatePoolLimit).map((f) => ({
       title: f.title,
       text: f.text,
       score: f.rrfScore,
       rrfScore: f.rrfScore,
+      id: f.id,
+      entryId: f.entryId,
     }));
     const reranked = await rerankSearchResults(query, recallPool, limit);
 
@@ -315,6 +407,8 @@ export async function executeUnifiedRetrieval(
       text: (e.text as string) || "",
       score: typeof e.combinedScore === "number" ? e.combinedScore : ((e.rrfScore as number) ?? e.score ?? 0),
       retrievalSource: "hybrid_rrf",
+      id: e.id as string | undefined,
+      entryId: e.entryId as string | undefined,
     }));
   } else if (denseEntries.length > 0) {
     const reranked = await rerankSearchResults(query, denseEntries, limit);
@@ -323,6 +417,8 @@ export async function executeUnifiedRetrieval(
       text: (e.text as string) || "",
       score: typeof e.combinedScore === "number" ? e.combinedScore : (e.score ?? 0.5),
       retrievalSource: "dense",
+      id: e.id as string | undefined,
+      entryId: e.entryId as string | undefined,
     }));
   } else if (bm25Results.length > 0) {
     candidateList = bm25Results.slice(0, limit).map((b) => ({
@@ -330,20 +426,107 @@ export async function executeUnifiedRetrieval(
       text: b.text,
       score: b.score,
       retrievalSource: "bm25",
+      id: b.id,
+      entryId: b.entryId,
     }));
   }
 
-  // 5b. Exact Identifier Constraint Filtering
-  // When a query specifically targets an exact policy or technical identifier,
-  // ensure candidates actually contain the requested identifier, preventing false
-  // substitution from documents that merely share generic terms like "deductible" or "policy".
+  // 5b. Exact Identifier & Section Reference Filtering
+  // - Hard policy/error codes (e.g. TEST-POL-999999): strict literal match.
+  // - Section / table-row references (e.g. "8.2" vs "A.8.2"):
+  //     * Keep bare "8.2" distinct from prefixed "A.8.2".
+  //     * For prefixed table refs like "A.8.24", also match row "8.24" inside an
+  //       Annex/Table section chunk (e.g. "| 8.24 |" or '8.24="...').
+  //     * Non-hard section refs boost/filter softly without wiping valid results.
   if (routing.features.hasExactCode && routing.features.extractedIdentifiers.length > 0) {
-    const requiredIds = routing.features.extractedIdentifiers.map((id) => id.toUpperCase());
-    const idFiltered = candidateList.filter((c) => {
-      const combined = (c.title + " " + c.text).toUpperCase();
-      return requiredIds.some((id) => combined.includes(id));
+    const idRegexes = routing.features.extractedIdentifiers.map((id) => {
+      const escaped = id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      return new RegExp(`(?<![A-Za-z0-9.])${escaped}(?![A-Za-z0-9.])`, "i");
     });
-    candidateList = idFiltered;
+    candidateList = candidateList.filter((c) => {
+      const combined = `${c.title} ${c.text}`;
+      return idRegexes.some((rx) => rx.test(combined));
+    });
+  } else if (
+    routing.features.hasSectionRef &&
+    routing.features.extractedSectionRefs.length > 0
+  ) {
+    const refs = routing.features.extractedSectionRefs;
+    const isMatch = (text: string, ref: string): boolean => {
+      const escaped = ref.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const strictRx = new RegExp(`(?<![A-Za-z0-9.])${escaped}(?![A-Za-z0-9.])`, "i");
+      if (strictRx.test(text)) return true;
+
+      // Prefixed reference like "A.8.24" -> allow unprefixed row "8.24" inside an Annex/Table chunk
+      const prefixMatch = ref.match(/^([A-Z])\.(\d+(?:\.\d+)*)$/i);
+      if (prefixMatch && prefixMatch[1] && prefixMatch[2]) {
+        const prefix = prefixMatch[1];
+        const bareNum = prefixMatch[2];
+        const isAnnexTable =
+          new RegExp(`annex\\s+${prefix}\\b|table\\s+${prefix}\\.`, "i").test(text) ||
+          /Structured Table Headers:/i.test(text);
+        if (isAnnexTable) {
+          const escapedBare = bareNum.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+          const rowRx = new RegExp(`(?<![A-Za-z0-9.])${escapedBare}(?![A-Za-z0-9.])`);
+          if (rowRx.test(text)) return true;
+        }
+      }
+      return false;
+    };
+
+    const refFiltered = candidateList.filter((c) =>
+      refs.some((ref) => isMatch(`${c.title} ${c.text}`, ref)),
+    );
+    if (refFiltered.length > 0) {
+      candidateList = refFiltered;
+    }
+  }
+
+  // 5c. Neighbour Chunk Expansion
+  // When a retrieved chunk references a split section/entry, expand to include
+  // adjacent chunks (order ± 1) from the same entry if not already present.
+  try {
+    const matchedIds = candidateList
+      .map((c) => (c as { id?: string; entryId?: string }).id)
+      .filter((id): id is string => Boolean(id && id.includes("_chunk_")));
+
+    if (matchedIds.length > 0 && candidateList.length < limit + 2) {
+      const corpusChunks: Array<{ id: string; entryId: string; title: string; text: string; order: number }> =
+        await ctx.runQuery(internal.system.ai.rag.corpus.getTenantCorpus, {
+          organizationId: orgId,
+        });
+      const existingTextSet = new Set(candidateList.map((c) => c.text));
+      const byEntryOrder = new Map<string, { title: string; text: string }>();
+      for (const ch of corpusChunks) {
+        byEntryOrder.set(`${ch.entryId}::${ch.order}`, { title: ch.title, text: ch.text });
+      }
+
+      for (const c of [...candidateList]) {
+        const meta = c as { entryId?: string; id?: string };
+        if (!meta.entryId || !meta.id) continue;
+        const orderMatch = meta.id.match(/_chunk_(\d+)$/);
+        if (!orderMatch?.[1]) continue;
+        const order = parseInt(orderMatch[1], 10);
+
+        for (const neighborOrder of [order - 1, order + 1]) {
+          if (neighborOrder < 0) continue;
+          const neighbor = byEntryOrder.get(`${meta.entryId}::${neighborOrder}`);
+          if (neighbor && !existingTextSet.has(neighbor.text) && neighbor.text.length > 10) {
+            existingTextSet.add(neighbor.text);
+            candidateList.push({
+              title: neighbor.title,
+              text: neighbor.text,
+              score: Math.max(0.01, c.score * 0.85),
+              retrievalSource: c.retrievalSource,
+            });
+            if (candidateList.length >= limit + 2) break;
+          }
+        }
+        if (candidateList.length >= limit + 2) break;
+      }
+    }
+  } catch (err) {
+    console.warn("[UnifiedSearch] Neighbour chunk expansion skipped:", err);
   }
 
   if (candidateList.length === 0) {
@@ -382,10 +565,10 @@ export async function executeUnifiedRetrieval(
     const section = sectionMatch?.[1];
 
     const pageMatch = text.match(
-      /(?:\[Page\s*[:#]?\s*(\d+)\]|<!--\s*page:\s*(\d+)\s*-->|===+\s*Page\s+(\d+)\s*===+)/i,
+      /(?:\[PDF\s+Page\s*[:#]?\s*(\d+)\]|\[Page\s*[:#]?\s*(\d+)\]|<!--\s*page:\s*(\d+)\s*-->|===+\s*Page\s+(\d+)\s*===+)/i,
     );
     const pageNumber = pageMatch
-      ? parseInt(pageMatch[1] || pageMatch[2] || pageMatch[3] || "1", 10)
+      ? parseInt(pageMatch[1] || pageMatch[2] || pageMatch[3] || pageMatch[4] || "1", 10)
       : undefined;
 
     const chunkMatch = text.match(/\[Chunk\s*[:#]?\s*([^\]]+)\]/i);

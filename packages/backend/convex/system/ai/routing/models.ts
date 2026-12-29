@@ -7,7 +7,7 @@ import { openai } from "@ai-sdk/openai";
  * without code changes.
  */
 export const PRIMARY_CHAT_MODEL =
-  process.env.OPENAI_PRIMARY_MODEL || "gpt-6-luna";
+  process.env.OPENAI_PRIMARY_MODEL || "gpt-4o-mini";
 export const FALLBACK_CHAT_MODEL =
   process.env.OPENAI_FALLBACK_MODEL || "gpt-4.1-mini";
 

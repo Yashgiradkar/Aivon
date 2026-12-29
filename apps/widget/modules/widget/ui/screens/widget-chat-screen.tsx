@@ -36,7 +36,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { WidgetQueueBanner } from "../components/widget-queue-banner";
 import { WidgetCallbackDialog } from "../components/widget-callback-dialog";
 import { WidgetCallLogs } from "../components/widget-call-logs";
-import { WidgetSourceAttribution } from "../components/widget-source-attribution";
 import {
   HeadsetIcon,
   PhoneForwardedIcon,
@@ -145,10 +144,21 @@ export const WidgetChatScreen = () => {
           contactSessionId,
         }
       : "skip",
-    { initialNumItems: 10 },
+    { initialNumItems: 10, stream: true },
   );
 
   const isSubscribed = widgetSettings?.isSubscribed ?? false;
+  const uiMessages = useMemo(
+    () => toUIMessages(messages.results ?? []),
+    [messages.results],
+  );
+  const lastUiMessage = uiMessages[uiMessages.length - 1];
+  const isWaitingForAIResponse =
+    isSending ||
+    (isSubscribed &&
+      conversation?.status === "unresolved" &&
+      lastUiMessage?.role === "user");
+
   const messageCount = messages.results?.length ?? 0;
   const isLimitReached = !isSubscribed && messageCount >= maxMessages;
 
@@ -371,22 +381,22 @@ export const WidgetChatScreen = () => {
         <div className="flex items-center gap-1">
           <Button
             size="sm"
-            variant="ghost"
-            className="h-8 gap-1 px-2 text-xs"
+            variant="transparent"
+            className="h-8 gap-1 px-2 text-xs text-primary-foreground hover:bg-white/15 hover:text-primary-foreground"
             onClick={handleRequestHuman}
             title="Request a human specialist"
           >
-            <HeadsetIcon className="h-3.5 w-3.5 text-primary" />
+            <HeadsetIcon className="h-3.5 w-3.5" />
             <span className="hidden sm:inline">Human</span>
           </Button>
           <Button
             size="sm"
-            variant="ghost"
-            className="h-8 gap-1 px-2 text-xs"
+            variant="transparent"
+            className="h-8 gap-1 px-2 text-xs text-primary-foreground hover:bg-white/15 hover:text-primary-foreground"
             onClick={() => setCallbackOpen(true)}
             title="Request a callback"
           >
-            <PhoneForwardedIcon className="h-3.5 w-3.5 text-primary" />
+            <PhoneForwardedIcon className="h-3.5 w-3.5" />
             <span className="hidden sm:inline">Callback</span>
           </Button>
         </div>
@@ -399,16 +409,10 @@ export const WidgetChatScreen = () => {
         </div>
       )}
       {conversationId && contactSessionId && (
-        <>
-          <WidgetCallLogs
-            conversationId={conversationId}
-            contactSessionId={contactSessionId}
-          />
-          <WidgetSourceAttribution
-            conversationId={conversationId}
-            contactSessionId={contactSessionId}
-          />
-        </>
+        <WidgetCallLogs
+          conversationId={conversationId}
+          contactSessionId={contactSessionId}
+        />
       )}
       {!isSubscribed && (
         <div className="flex items-center justify-between border-b bg-muted/40 px-3 py-1.5 text-[11px] text-muted-foreground">
@@ -427,7 +431,7 @@ export const WidgetChatScreen = () => {
             onLoadMore={handleLoadMore}
             ref={topElementRef}
           />
-          {toUIMessages(messages.results ?? [])?.map((message) => {
+          {uiMessages.map((message) => {
             const displayContent = formatDisplayMessageContent(
               message.content,
               message.role,
@@ -519,15 +523,20 @@ export const WidgetChatScreen = () => {
               </AIMessageContent>
             </AIMessage>
           ))}
-          {isSending && (
+          {isWaitingForAIResponse && (
             <AIMessage from="assistant">
               <AIMessageContent>
                 <span className="text-[10px] font-medium text-muted-foreground">
                   AI Assistant
                 </span>
-                <span className="text-xs text-muted-foreground animate-pulse">
-                  Typing...
-                </span>
+                <div className="flex items-center gap-1.5 py-0.5 text-xs text-muted-foreground">
+                  <span className="inline-flex items-center gap-1" aria-label="Processing">
+                    <span className="size-1.5 rounded-full bg-primary/70 animate-bounce [animation-delay:-0.3s]" />
+                    <span className="size-1.5 rounded-full bg-primary/70 animate-bounce [animation-delay:-0.15s]" />
+                    <span className="size-1.5 rounded-full bg-primary/70 animate-bounce" />
+                  </span>
+                  <span>Thinking...</span>
+                </div>
               </AIMessageContent>
               <DicebearAvatar
                 imageUrl="/logo.svg"
@@ -539,7 +548,7 @@ export const WidgetChatScreen = () => {
         </AIConversationContent>
         <AIConversationScrollButton />
       </AIConversation>
-      {toUIMessages(messages.results ?? [])?.length === 1 && (
+      {uiMessages.length === 1 && (
         <AISuggestions className="flex w-full flex-col items-end p-2">
           {suggestions.map((suggestion) => {
             if (!suggestion) {

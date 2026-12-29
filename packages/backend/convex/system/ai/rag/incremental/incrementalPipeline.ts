@@ -107,6 +107,19 @@ export class IncrementalRAGPipeline {
       }
     }
 
+    // 4b. Append generic document outline chunk(s) with heading/item/table counts
+    const outlineChunks = StructureChunker.buildOutlineChunks(pages, documentKey);
+    for (const chunk of outlineChunks) {
+      const cachedEmbedding = ChunkEmbeddingCache.get(organizationId, chunk.chunkHash);
+      if (cachedEmbedding) {
+        chunk.embedding = cachedEmbedding;
+        reusedEmbeddingsCount++;
+      } else {
+        missingChunksToEmbed.push(chunk);
+      }
+      allChunks.push(chunk);
+    }
+
     // 5. Generate embeddings ONLY for missing/modified chunks
     let newEmbeddingsGenerated = 0;
     let embeddingApiCalls = 0;

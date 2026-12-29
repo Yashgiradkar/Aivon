@@ -3,7 +3,7 @@ import { action, query } from "../_generated/server";
 import { components, internal } from "../_generated/api";
 import { supportAgent } from "../system/ai/agents/supportAgent";
 import { paginationOptsValidator } from "convex/server";
-import { saveMessage } from "@convex-dev/agent";
+import { saveMessage, vStreamArgs } from "@convex-dev/agent";
 import { ModerationPipeline } from "../system/ai/security";
 import { verifySignedSessionToken } from "../lib/sessionToken";
 import {
@@ -300,6 +300,7 @@ export const getMany = query({
     threadId: v.string(),
     paginationOpts: paginationOptsValidator,
     contactSessionId: v.id("contactSessions"),
+    streamArgs: vStreamArgs,
   },
   handler: async (ctx, args) => {
     const contactSession = await ctx.db.get(args.contactSessionId);
@@ -328,12 +329,21 @@ export const getMany = query({
         paginationOpts: args.paginationOpts,
       });
 
-      return paginated;
+      const streams = await supportAgent.syncStreams(ctx, {
+        threadId: args.threadId,
+        streamArgs: args.streamArgs,
+      });
+
+      return {
+        ...paginated,
+        streams,
+      };
     } catch {
       return {
         page: [],
         isDone: true,
         continueCursor: "",
+        streams: undefined,
       };
     }
   },

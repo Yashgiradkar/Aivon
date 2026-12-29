@@ -33,6 +33,8 @@ export class OrchestrationExecutor {
       output: "",
       latencyMs: 0,
     };
+    let collectedEvidence = finalResult.evidence;
+    let retrievalStrategy: string | undefined;
 
     for (let i = 0; i < plan.tasks.length; i++) {
       const task = plan.tasks[i] as TaskPlan;
@@ -116,9 +118,16 @@ export class OrchestrationExecutor {
         taskResult.latencyMs = Date.now() - taskStart;
         stepResults[taskId] = taskResult;
 
-        // Propagate evidence citations if available
+        // Preserve retrieved evidence citations and strategy across subsequent synthesis steps
         if (taskResult.evidence && taskResult.evidence.length > 0) {
+          collectedEvidence = taskResult.evidence;
           finalResult.evidence = taskResult.evidence;
+        }
+        if (
+          capabilityId === "knowledge_retrieval" &&
+          typeof taskResult.metadata?.strategy === "string"
+        ) {
+          retrievalStrategy = taskResult.metadata.strategy;
         }
 
         // Check if task requested escalation
@@ -139,9 +148,36 @@ export class OrchestrationExecutor {
           }
         }
 
-        // For response-generating tasks, set as current final result
-        if (taskResult.output && capabilityId !== "quality_evaluation") {
-          finalResult = taskResult;
+        // For response-generating tasks, set as current final result.
+        // Never allow raw internal retrieval output or evaluation status to become the user-facing response.
+        if (
+          capabilityId !== "knowledge_retrieval" &&
+          capabilityId !== "quality_evaluation"
+        ) {
+          if (taskResult.output && taskResult.output.trim().length > 0) {
+            finalResult = {
+              ...taskResult,
+              ...(collectedEvidence && collectedEvidence.length > 0
+                ? { evidence: collectedEvidence }
+                : {}),
+              metadata: {
+                ...(taskResult.metadata || {}),
+                ...(retrievalStrategy ? { strategy: retrievalStrategy } : {}),
+              },
+            };
+          } else if (
+            taskResult.status === "retryable_failure" ||
+            taskResult.status === "permanent_failure" ||
+            taskResult.status === "timeout"
+          ) {
+            finalResult = {
+              ...finalResult,
+              status: taskResult.status,
+              error: taskResult.error,
+              output:
+                "I'm having trouble generating a response right now. Please try again in a moment, or let me know if you'd like to speak with a human specialist.",
+            };
+          }
         }
 
         // Handle abortOnFailure

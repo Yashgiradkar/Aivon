@@ -33,6 +33,15 @@ import { DicebearAvatar } from "@workspace/ui/components/dicebear-avatar";
 import { DictationButton } from "@workspace/ui/components/dictation-button";
 import dynamic from "next/dynamic";
 import { ConversationStatusButton } from "../components/conversation-status-button";
+import { ContactPanel } from "../components/contact-panel";
+import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetHeader,
+  SheetTitle,
+  SheetTrigger,
+} from "@workspace/ui/components/sheet";
 
 const ConversationCallLogs = dynamic(
   () => import("../components/conversation-call-logs").then((mod) => mod.ConversationCallLogs),
@@ -199,15 +208,32 @@ export const ConversationIdView = ({
   }
 
   return (
-    <div className="flex h-full flex-col bg-muted">
-      <header className="flex items-center justify-between border-b bg-background p-2.5">
+    <div className="flex h-full min-h-0 flex-col overflow-hidden bg-muted">
+      <header className="flex shrink-0 items-center justify-between border-b bg-background p-2.5">
         <div className="flex items-center gap-2">
-          <Button
-            size="sm"
-            variant="ghost"
-          >
-            <MoreHorizontalIcon />
-          </Button>
+          <Sheet>
+            <SheetTrigger asChild>
+              <Button
+                size="sm"
+                variant="ghost"
+                title="View contact details"
+                aria-label="View contact details"
+              >
+                <MoreHorizontalIcon />
+              </Button>
+            </SheetTrigger>
+            <SheetContent side="right" className="flex w-full max-w-sm flex-col p-0 sm:max-w-md">
+              <SheetHeader className="shrink-0 border-b px-4 py-3 text-left">
+                <SheetTitle className="text-sm font-semibold">Contact Details</SheetTitle>
+                <SheetDescription className="text-xs">
+                  Customer info, device details, location, and session metadata.
+                </SheetDescription>
+              </SheetHeader>
+              <div className="min-h-0 flex-1 overflow-y-auto">
+                <ContactPanel />
+              </div>
+            </SheetContent>
+          </Sheet>
           {!isSubscribed && (
             <div className="flex items-center gap-1.5 rounded-full bg-muted px-2.5 py-1 text-xs text-muted-foreground">
               <MessageSquareIcon className="size-3 text-primary" />
@@ -241,10 +267,12 @@ export const ConversationIdView = ({
         )}
       </header>
 
-      <ConversationCallLogs conversationId={conversationId} />
-      <ConversationSourceAttribution conversationId={conversationId} />
+      <div className="relative z-20 shrink-0">
+        <ConversationCallLogs conversationId={conversationId} />
+        <ConversationSourceAttribution conversationId={conversationId} />
+      </div>
 
-      <AIConversation className="max-h-[calc(100vh-220px)]">
+      <AIConversation className="min-h-0 flex-1 overflow-y-auto">
         <AIConversationContent>
           <InfiniteScrollTrigger
             canLoadMore={canLoadMore}
@@ -300,12 +328,12 @@ export const ConversationIdView = ({
       </AIConversation>
       
       {isLimitReached && (
-        <div className="mx-2 mb-1 rounded-lg border border-amber-500/20 bg-amber-500/10 p-2 text-xs text-amber-500">
+        <div className="mx-2 mb-1 shrink-0 rounded-lg border border-amber-500/20 bg-amber-500/10 p-2 text-xs text-amber-500">
           <strong>Note:</strong> Conversation token limit of {maxMessages} messages reached.
         </div>
       )}
 
-      <div className="p-2">
+      <div className="shrink-0 p-2">
         <Form {...form}>
           <AIInput onSubmit={form.handleSubmit(onSubmit)}>
             <FormField
@@ -386,13 +414,13 @@ export const ConversationIdView = ({
 
 export const ConversationIdViewLoading = () => {
   return (
-    <div className="flex h-full flex-col bg-muted">
-      <header className="flex items-center justify-between border-b bg-background p-2.5">
+    <div className="flex h-full min-h-0 flex-col overflow-hidden bg-muted">
+      <header className="flex shrink-0 items-center justify-between border-b bg-background p-2.5">
         <Button disabled size="sm" variant="ghost">
           <MoreHorizontalIcon />
         </Button>
       </header>
-      <AIConversation className="max-h-[calc(100vh-180px)]">
+      <AIConversation className="min-h-0 flex-1 overflow-y-auto">
         <AIConversationContent>
           {Array.from({ length: 8 }, (_, index) => {
             const isUser = index % 2 === 0;
@@ -415,7 +443,7 @@ export const ConversationIdViewLoading = () => {
         </AIConversationContent>
       </AIConversation>
 
-      <div className="p-2">
+      <div className="shrink-0 p-2">
         <AIInput>
           <AIInputTextarea
             disabled

@@ -27,6 +27,18 @@ export const resolveConversation = createTool({
       return "Missing thread ID. Unable to resolve.";
     }
 
+    const confirmation = args?.customerConfirmation?.trim() ?? "";
+    const explicitClosurePattern =
+      /\b(resolved|solved|all\s+set|all\s+good|no\s+more|no\s+further|nothing\s+else|that'?s\s+all|that\s+is\s+all|close\s+(the\s+|this\s+)?(chat|ticket|conversation)|i'?m\s+done|we'?re\s+done|you\s+can\s+close|yes[.,!]?\s*(please|that'?s\s+all|all\s+set|nothing\s+else|no\s+more)?$)\b/i;
+
+    if (
+      confirmation.length < 2 ||
+      confirmation.endsWith("?") ||
+      !explicitClosurePattern.test(confirmation)
+    ) {
+      return "NOT_RESOLVED: Do not close this conversation yet because the customer has not explicitly confirmed they are finished with no further questions. Keep the thread open and ask: 'Is there anything else I can assist you with today, or does that completely resolve your question?'";
+    }
+
     try {
       await ctx.runMutation(internal.system.conversations.resolve, {
         threadId: ctx.threadId,

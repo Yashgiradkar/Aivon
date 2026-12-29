@@ -89,41 +89,40 @@ export function reciprocalRankFusion(
  * this normalization the ID spaces are disjoint and RRF never deduplicates.
  */
 export function normalizeCandidates(
-  vectorEntries: Array<{ title?: string; text?: string; score?: number; entryId?: string; [key: string]: unknown }>,
+  vectorEntries: Array<{ id?: string; title?: string; text?: string; score?: number; entryId?: string; [key: string]: unknown }>,
   bm25Results: Array<{ id: string; entryId: string; title: string; text: string; score: number }>,
   options: RRFOptions = {}
 ): FusedCandidate[] {
-  // Use entryId as the canonical ID so dense and BM25 results for the same
-  // document collapse to one candidate before RRF scoring.
-  const denseCandidates: CandidateItem[] = vectorEntries.map((e, idx) => {
+  // Key by chunk ID when available so multiple relevant chunks from the same
+  // multi-page document (e.g. a 26-page PDF) are ALL preserved and fused via RRF
+  // rather than collapsing an entire document down to a single chunk.
+  const denseCandidates: CandidateItem[] = [];
+  const seenDenseIds = new Set<string>();
+  for (let idx = 0; idx < vectorEntries.length; idx++) {
+    const e = vectorEntries[idx]!;
     const title = (e.title as string) || "Knowledge Document";
     const entryId = (e.entryId as string) || "";
-    const fallbackId = entryId || `dense_title_${title.toLowerCase().trim()}_${idx}`;
-    return {
-      id: fallbackId,
+    const chunkId =
+      (e.id as string) ||
+      (entryId ? `${entryId}_dense_${idx}` : `dense_title_${title.toLowerCase().trim()}_${idx}`);
+    if (seenDenseIds.has(chunkId)) continue;
+    seenDenseIds.add(chunkId);
+    denseCandidates.push({
+      id: chunkId,
       entryId,
       title,
       text: (e.text as string) || "",
       score: e.score,
-    };
-  });
-
-  // For BM25, multiple chunks may share the same entryId. Deduplicate by
-  // entryId, keeping the chunk with the highest BM25 score as the representative.
-  const bm25ByEntry = new Map<string, CandidateItem & { score: number }>();
-  for (const b of bm25Results) {
-    const existing = bm25ByEntry.get(b.entryId);
-    if (!existing || b.score > existing.score) {
-      bm25ByEntry.set(b.entryId, {
-        id: b.entryId,
-        entryId: b.entryId,
-        title: b.title,
-        text: b.text,
-        score: b.score,
-      });
-    }
+    });
   }
-  const bm25Candidates: CandidateItem[] = Array.from(bm25ByEntry.values());
+
+  const bm25Candidates: CandidateItem[] = bm25Results.map((b) => ({
+    id: b.id || b.entryId,
+    entryId: b.entryId,
+    title: b.title,
+    text: b.text,
+    score: b.score,
+  }));
 
   return reciprocalRankFusion(denseCandidates, bm25Candidates, options);
 }

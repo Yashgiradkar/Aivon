@@ -16,10 +16,13 @@ export const DashboardLayout = async ({ children }: { children: React.ReactNode 
     <AuthGuard>
       <OrganizationGuard>
         <Provider>
-          <SidebarProvider defaultOpen={defaultOpen}>
+          <SidebarProvider
+            className="h-svh max-h-svh overflow-hidden"
+            defaultOpen={defaultOpen}
+          >
             <IncomingEscalationAlert />
             <DashboardSidebar />
-            <main className="flex flex-1 flex-col">
+            <main className="flex h-full min-h-0 flex-1 flex-col overflow-y-auto">
               <DemoBadge />
               {children}
             </main>

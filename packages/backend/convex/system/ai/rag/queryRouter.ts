@@ -7,11 +7,13 @@ export type RetrievalStrategy = "dense" | "bm25" | "hybrid";
 
 export interface QueryFeatures {
   hasExactCode: boolean;
+  hasSectionRef: boolean;
   hasQuotedPhrase: boolean;
   hasTechnicalIdentifier: boolean;
   isSemanticQuestion: boolean;
   tokenCount: number;
   extractedIdentifiers: string[];
+  extractedSectionRefs: string[];
 }
 
 export interface QueryClassification {
@@ -21,10 +23,10 @@ export interface QueryClassification {
   features: QueryFeatures;
 }
 
-// Regex patterns for identifiers, error codes, and technical symbols.
-// Greedily matches multi-segment identifiers (e.g. TEST-POL-482731, ERR-404, SKU-ABC-001)
-// so that all segments are captured as a single unit rather than being split.
-const EXACT_CODE_PATTERN = /\b([A-Z0-9]{2,}(?:[-_:][A-Z0-9]+)+|(?:ERR|ERROR|CODE|TICKET|SKU|REF|ID|ISO|SEC|V|API)[-_:]?\d+)\b/gi;
+// Hard tenant/policy/error identifiers (e.g. TEST-POL-482731, ERR-404, SKU-ABC-001)
+const EXACT_CODE_PATTERN = /\b([A-Z0-9]{2,}(?:[-_:][A-Z0-9]+)+|(?:ERR|ERROR|CODE|TICKET|SKU|REF|ID|SEC|V|API)[-_:]?\d+)\b/gi;
+// Section, clause, or table-row references (e.g. 6.1.3, 8.1, 9.2, A.8.24)
+const SECTION_REF_PATTERN = /\b([A-Z]\.\d+(?:\.\d+)*|\d+\.\d+(?:\.\d+)*)\b/g;
 const TECHNICAL_IDENTIFIER_PATTERN = /\b[a-zA-Z_][a-zA-Z0-9_]*[._/][a-zA-Z0-9_./]+\b|\b[a-z]+[A-Z][a-zA-Z0-9]+\b|\b[a-z]+_[a-z0-9_]+\b/g;
 const QUOTED_PHRASE_PATTERN = /"([^"]+)"|'([^']+)'/g;
 const SEMANTIC_INTERROGATIVE_PATTERN = /^(how|why|what|explain|describe|tell me|can i|is there|guide me|steps to|ways to|when should|help me with)\b/i;
@@ -37,26 +39,35 @@ export function extractQueryFeatures(rawQuery: string): QueryFeatures {
   const quotedMatches = Array.from(query.matchAll(QUOTED_PHRASE_PATTERN));
   const hasQuotedPhrase = quotedMatches.some((m) => (m[1] || m[2] || "").trim().length > 1);
 
-  // 2. Exact identifiers and error codes
+  // 2. Hard exact identifiers and error codes (excludes section/clause numbers like 6.1.3 or A.8.24)
   const codeMatches = Array.from(query.matchAll(EXACT_CODE_PATTERN)).map((m) => m[0]);
   const hasExactCode = codeMatches.length > 0;
 
+  // 2b. Section / clause / table-row references (keep "8.2" and "A.8.2" distinct)
+  const sectionMatches = Array.from(query.matchAll(SECTION_REF_PATTERN)).map((m) => m[0]);
+  const hasSectionRef = sectionMatches.length > 0;
+
   // 3. Technical symbols, snake_case, camelCase, dot.notation
-  const techMatches = Array.from(query.matchAll(TECHNICAL_IDENTIFIER_PATTERN)).map((m) => m[0]);
+  const techMatches = Array.from(query.matchAll(TECHNICAL_IDENTIFIER_PATTERN))
+    .map((m) => m[0])
+    .filter((t) => !SECTION_REF_PATTERN.test(t));
   const hasTechnicalIdentifier = techMatches.length > 0;
 
   // 4. Semantic / natural language intent
   const isSemanticQuestion = SEMANTIC_INTERROGATIVE_PATTERN.test(query) || (words.length >= 6 && query.includes("?"));
 
   const extractedIdentifiers = Array.from(new Set([...codeMatches, ...techMatches]));
+  const extractedSectionRefs = Array.from(new Set(sectionMatches));
 
   return {
     hasExactCode,
+    hasSectionRef,
     hasQuotedPhrase,
     hasTechnicalIdentifier,
     isSemanticQuestion,
     tokenCount: words.length,
     extractedIdentifiers,
+    extractedSectionRefs,
   };
 }
 
@@ -86,13 +97,15 @@ export function routeQuery(query: string): QueryClassification {
     };
   }
 
-  // Case 2: Mixed Query (Semantic Question + Exact Term / Code / Technical identifier)
-  // Example: "What does error WC-104 mean and how do I resolve it?", "Find policy X17 and explain exceptions"
+  // Case 2: Mixed Query (Semantic Question + Exact Term / Code / Section Ref / Technical identifier)
   if (
-    (features.hasExactCode || features.hasQuotedPhrase || features.hasTechnicalIdentifier) &&
+    (features.hasExactCode ||
+      features.hasSectionRef ||
+      features.hasQuotedPhrase ||
+      features.hasTechnicalIdentifier) &&
     (features.isSemanticQuestion || features.tokenCount > 4)
   ) {
-    reasons.push("Query combines exact technical identifier(s) with semantic explanation intent");
+    reasons.push("Query combines exact code or section reference with semantic explanation intent");
     reasons.push("Hybrid retrieval (RRF) selected to ensure literal match while maintaining semantic ranking");
 
     return {
@@ -103,14 +116,18 @@ export function routeQuery(query: string): QueryClassification {
     };
   }
 
-  // Case 3: Pure Natural-Language / Conceptual Semantic Query
-  // Example: "How can a customer change their subscription tier?", "Explain the cancellation process in simple terms"
-  if (features.isSemanticQuestion && !features.hasExactCode && !features.hasTechnicalIdentifier) {
+  // Case 3: Pure Natural-Language / Conceptual Semantic Query -> Hybrid (robust across formal/informal wording)
+  if (
+    features.isSemanticQuestion &&
+    !features.hasExactCode &&
+    !features.hasSectionRef &&
+    !features.hasTechnicalIdentifier
+  ) {
     reasons.push("Query expresses natural language intent without specific codes or literal identifiers");
-    reasons.push("Dense vector retrieval selected for semantic match across phrasing variations");
+    reasons.push("Hybrid retrieval (RRF) selected to pair semantic recall with exact lexical signals");
 
     return {
-      strategy: "dense",
+      strategy: "hybrid",
       confidence: 0.88,
       reasons,
       features,

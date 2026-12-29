@@ -48,71 +48,76 @@ export const ConversationSourceAttribution = ({ conversationId }: Props) => {
   }
 
   const latestRecord = lineageRecords[0];
+  const latestEvidenceCount = latestRecord?.retrievedEvidence?.length || 0;
   const totalEvidenceItems = lineageRecords.reduce(
     (acc, r) => acc + (r.retrievedEvidence?.length || 0),
     0,
   );
 
   return (
-    <div className="border-b bg-card/60 px-4 py-2.5 backdrop-blur-sm transition-all">
-      <div className="flex items-center justify-between">
-        <div className="flex items-center gap-2">
-          <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-primary/10 text-primary">
-            <LayersIcon className="size-4" />
+    <div className="relative shrink-0 border-b bg-card/80 px-3 py-2 backdrop-blur-sm">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-2">
+          <div className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-primary/10 text-primary">
+            <LayersIcon className="size-3.5" />
           </div>
-          <div>
-            <div className="flex items-center gap-2">
-              <span className="text-xs font-semibold text-foreground">
-                RAG Data Lineage & Citations
+          <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
+            <span className="whitespace-nowrap text-xs font-semibold text-foreground">
+              RAG Lineage
+            </span>
+            <Badge
+              variant="outline"
+              className="shrink-0 whitespace-nowrap border-emerald-500/20 bg-emerald-500/10 text-[10px] font-medium text-emerald-600"
+            >
+              <CheckCircle2Icon className="mr-1 size-3" />
+              {latestEvidenceCount}{" "}
+              {latestEvidenceCount === 1 ? "Grounded Source" : "Grounded Sources"}
+            </Badge>
+            {lineageRecords.length > 1 && (
+              <span className="whitespace-nowrap text-[10px] text-muted-foreground">
+                ({totalEvidenceItems} total across {lineageRecords.length} queries)
               </span>
+            )}
+            {latestRecord?.channel === "voice" && (
               <Badge
                 variant="outline"
-                className="bg-emerald-500/10 text-[10px] font-medium text-emerald-600 border-emerald-500/20"
+                className="shrink-0 whitespace-nowrap border-cyan-500/20 bg-cyan-500/10 text-[10px] text-cyan-600"
               >
-                <CheckCircle2Icon className="mr-1 size-3" />
-                {totalEvidenceItems} Grounded Sources
+                <Volume2Icon className="mr-1 size-3" />
+                Voice
               </Badge>
-              {latestRecord?.channel === "voice" && (
-                <Badge
-                  variant="outline"
-                  className="bg-cyan-500/10 text-[10px] text-cyan-600 border-cyan-500/20"
-                >
-                  <Volume2Icon className="mr-1 size-3" />
-                  Voice + ElevenLabs
-                </Badge>
-              )}
-            </div>
-            <p className="text-[11px] text-muted-foreground">
-              Don&apos;t wonder where the answer came from. Every PDF, image, table, and text chunk used is on the audit log.
-            </p>
+            )}
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex shrink-0 items-center gap-1.5">
           {latestRecord?.traceId && (
             <Button
               size="sm"
               variant="outline"
-              className="h-7 text-xs gap-1 border-muted-foreground/20"
+              className="h-7 gap-1 border-muted-foreground/20 px-2 text-[11px]"
               onClick={() => setActiveTraceId(latestRecord.traceId)}
+              title={`Trace: ${latestRecord.traceId}`}
             >
               <ActivityIcon className="size-3 text-primary" />
-              Trace: {latestRecord.traceId.slice(0, 16)}...
+              <span className="hidden sm:inline font-mono">
+                {latestRecord.traceId.slice(0, 12)}…
+              </span>
             </Button>
           )}
           <Button
             size="sm"
-            variant="ghost"
-            className="h-7 text-xs gap-1 text-muted-foreground"
+            variant={isExpanded ? "secondary" : "ghost"}
+            className="h-7 gap-1 px-2 text-[11px] text-muted-foreground hover:text-foreground"
             onClick={() => setIsExpanded(!isExpanded)}
           >
             {isExpanded ? (
               <>
-                Hide Evidence <ChevronUpIcon className="size-3" />
+                Hide <ChevronUpIcon className="size-3" />
               </>
             ) : (
               <>
-                View Sources ({latestRecord?.retrievedEvidence?.length || 0}){" "}
+                Sources ({latestEvidenceCount})
                 <ChevronDownIcon className="size-3" />
               </>
             )}
@@ -120,59 +125,68 @@ export const ConversationSourceAttribution = ({ conversationId }: Props) => {
         </div>
       </div>
 
-      {/* Expanded Accordion of Evidence Lineage */}
+      {/* Bounded in-flow drawer: never overlaps chat messages and never pushes the composer off-screen */}
       {isExpanded && latestRecord && (
-        <div className="mt-3 space-y-2 border-t pt-2.5">
-          <div className="flex items-center justify-between text-[11px] text-muted-foreground mb-1">
-            <span>
-              Query: <strong className="text-foreground">"{latestRecord.userQuery}"</strong>
+        <div className="mt-2 max-h-[220px] overflow-y-auto border-t bg-background/95 pt-2.5 pb-1">
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
+            <span className="min-w-0 truncate">
+              Query: <strong className="text-foreground">&ldquo;{latestRecord.userQuery}&rdquo;</strong>
             </span>
-            <span>
-              Strategy: <Badge variant="secondary" className="text-[10px] font-mono">{latestRecord.effectiveStrategy}</Badge>
+            <span className="shrink-0">
+              Strategy:{" "}
+              <Badge variant="secondary" className="font-mono text-[10px]">
+                {latestRecord.effectiveStrategy}
+              </Badge>
             </span>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+          <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
             {latestRecord.retrievedEvidence.map((ev, idx) => (
               <div
                 key={idx}
-                className="rounded-lg border bg-background/80 p-2.5 text-xs shadow-xs"
+                className="rounded-lg border bg-card p-2.5 text-xs shadow-xs"
               >
-                <div className="flex items-center justify-between gap-2 mb-1.5">
-                  <div className="flex items-center gap-1.5 truncate">
-                    <FileTextIcon className="size-3.5 text-primary shrink-0" />
-                    <span className="font-semibold truncate text-foreground">
+                <div className="mb-1.5 flex items-center justify-between gap-2">
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    <FileTextIcon className="size-3.5 shrink-0 text-primary" />
+                    <span className="truncate font-semibold text-foreground">
                       {ev.documentName}
                     </span>
                   </div>
-                  <Badge variant="outline" className="text-[9px] shrink-0 font-mono">
+                  <Badge variant="outline" className="shrink-0 font-mono text-[9px]">
                     Score: {ev.score.toFixed(2)}
                   </Badge>
                 </div>
 
-                <div className="flex items-center gap-1.5 text-[10px] text-muted-foreground mb-1.5">
+                <div className="mb-1.5 flex flex-wrap items-center gap-1.5 text-[10px] text-muted-foreground">
                   {ev.pageNumber && (
                     <span className="rounded bg-muted px-1.5 py-0.5 font-medium text-foreground">
                       Page {ev.pageNumber}
                     </span>
                   )}
                   {ev.section && (
-                    <span className="rounded bg-muted px-1.5 py-0.5 truncate max-w-[120px]">
+                    <span
+                      className="max-w-[200px] truncate rounded bg-muted px-1.5 py-0.5"
+                      title={ev.section}
+                    >
                       {ev.section}
                     </span>
                   )}
                   {ev.chunkId && (
-                    <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-[9px] text-muted-foreground truncate max-w-[100px]">
+                    <span
+                      className="max-w-[140px] truncate rounded bg-muted px-1.5 py-0.5 font-mono text-[9px] text-muted-foreground"
+                      title={ev.chunkId}
+                    >
                       {ev.chunkId}
                     </span>
                   )}
-                  <span className="uppercase text-[9px] font-semibold text-primary/80">
+                  <span className="text-[9px] font-semibold uppercase text-primary/80">
                     {ev.contentType}
                   </span>
                 </div>
 
-                <p className="line-clamp-3 text-[11px] text-muted-foreground/90 italic bg-muted/30 p-1.5 rounded border border-muted/40">
-                  "{ev.snippet}"
+                <p className="line-clamp-3 rounded border border-muted/40 bg-muted/30 p-1.5 text-[11px] italic text-muted-foreground/90">
+                  &ldquo;{ev.snippet}&rdquo;
                 </p>
               </div>
             ))}

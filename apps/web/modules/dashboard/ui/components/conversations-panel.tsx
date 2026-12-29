@@ -56,8 +56,8 @@ export const ConversationsPanel = () => {
   });
 
   return (
-    <div className="flex h-full w-full flex-col bg-background text-sidebar-foreground">
-      <div className="flex flex-col gap-3.5 border-b p-2">
+    <div className="flex h-full min-h-0 w-full flex-col overflow-hidden bg-background text-sidebar-foreground">
+      <div className="flex shrink-0 flex-col gap-3.5 border-b p-2">
         <Select
           defaultValue="all"
           onValueChange={(value) => setStatusFilter(
@@ -101,7 +101,7 @@ export const ConversationsPanel = () => {
       {isLoadingFirstPage ? (
         <SkeletonConversations />
       ) : (
-        <ScrollArea className="max-h-[calc(100vh-53px)]">
+        <ScrollArea className="min-h-0 flex-1">
           <div className="flex w-full flex-1 flex-col text-sm">
             {conversations.results.map((conversation) => {
               const isLastMessageFromOperator =

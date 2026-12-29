@@ -100,16 +100,15 @@ import { chatBubbleIcon, closeIcon } from './icons';
       transition: all 0.3s ease;
     `;
     
-    // Create iframe
+    // Create iframe (set permissions before src so browsers apply them on initial load)
     iframe = document.createElement('iframe');
+    iframe.allow = 'microphone *; autoplay *; clipboard-read *; clipboard-write *';
     iframe.src = buildWidgetUrl();
     iframe.style.cssText = `
       width: 100%;
       height: 100%;
       border: none;
     `;
-    // Add permissions for microphone, audio autoplay, and clipboard
-    iframe.allow = 'microphone *; autoplay *; clipboard-read *; clipboard-write *';
     
     container.appendChild(iframe);
     document.body.appendChild(container);

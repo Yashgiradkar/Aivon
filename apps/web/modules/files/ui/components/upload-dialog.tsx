@@ -3,7 +3,7 @@
 import { useAction } from "convex/react";
 import { ConvexError } from "convex/values";
 import { useState } from "react";
-import { AlertCircleIcon } from "lucide-react";
+import { AlertCircleIcon, Loader2Icon } from "lucide-react";
 import { toast } from "sonner";
 import {
   Dialog,
@@ -182,6 +182,15 @@ export const UploadDialog = ({
             <DropzoneContent />
           </Dropzone>
 
+          {isUploading && (
+            <div className="flex items-center gap-2 rounded-md border border-primary/20 bg-primary/5 p-2.5 text-xs text-muted-foreground">
+              <Loader2Icon className="size-4 shrink-0 animate-spin text-primary" />
+              <span>
+                Extracting text, preserving page structure, and indexing into your knowledge base. Large PDFs may take 1–2 minutes…
+              </span>
+            </div>
+          )}
+
           {uploadError && (
             <div className="flex items-start gap-2 rounded-md border border-destructive/30 bg-destructive/10 p-2.5 text-xs text-destructive">
               <AlertCircleIcon className="mt-0.5 size-4 shrink-0" />
@@ -202,7 +211,14 @@ export const UploadDialog = ({
             onClick={handleUpload}
             disabled={uploadedFiles.length === 0 || isUploading || !uploadForm.category}
           >
-            {isUploading ? "Uploading..." : "Upload"}
+            {isUploading ? (
+              <>
+                <Loader2Icon className="size-4 animate-spin" />
+                Processing...
+              </>
+            ) : (
+              "Upload"
+            )}
           </Button>
         </DialogFooter>
       </DialogContent>

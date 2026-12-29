@@ -282,6 +282,29 @@ export async function orchestrateConversationTurn(
     responseText = "I am ready to help. Please let me know what you need assistance with.";
   }
 
+  // Defense-in-depth for customer-facing channels: never leak raw retrieval dumps
+  // or internal source document citations (operators/admins see lineage in the dashboard).
+  if (channel === "chat" || channel === "voice") {
+    if (
+      responseText.includes("Retrieved Knowledge Base Evidence:") ||
+      responseText.includes("[Evidence EVD-")
+    ) {
+      console.error(
+        "[orchestrateConversationTurn] Blocked raw retrieval evidence leak to customer",
+        { traceId, organizationId: request.organizationId, conversationId: request.conversationId }
+      );
+      responseText =
+        "I found relevant information in our knowledge base, but ran into an issue summarizing it right now. Please try asking again, or let me know if you'd like to connect with a human specialist.";
+    }
+
+    // Strip inline source document citations (e.g. "[Source: doc.pdf]") from customer-facing text
+    responseText = responseText
+      .replace(/\s*\[Source:\s*[^\]]+\]/gi, "")
+      .replace(/[ \t]{2,}/g, " ")
+      .replace(/\s+([.,;!?])/g, "$1")
+      .trim();
+  }
+
   const stepSavedAssistant = Boolean(
     stepResults["step_respond"]?.metadata?.assistantSavedInThread ||
       stepResults["step_synthesize"]?.metadata?.assistantSavedInThread

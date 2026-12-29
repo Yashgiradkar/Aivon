@@ -1,0 +1,14 @@
+--- a/dist/component/streams.js
++++ b/dist/component/streams.js
+@@ -247,7 +247,10 @@
+         if (stream) {
+             await cleanupTimeoutFn(ctx, stream);
+             if (stream.state.kind === "finished" && stream.state.cleanupFnId) {
+-                await ctx.scheduler.cancel(stream.state.cleanupFnId);
++                const cleanupFn = await ctx.db.system.get(stream.state.cleanupFnId);
++                if (cleanupFn && cleanupFn.state.kind === "pending") {
++                    await ctx.scheduler.cancel(stream.state.cleanupFnId);
++                }
+             }
+             await ctx.db.delete(args.streamId);
+         }

@@ -30,6 +30,9 @@
   },
   "packageManager": "pnpm@10.4.1",
   "pnpm": {
+    "patchedDependencies": {
+      "@convex-dev/agent@0.1.16": "patches/@convex-dev__agent@0.1.16.patch"
+    },
     "overrides": {
       "postcss": "8.5.23",
       "source-map-js": "1.2.2",
