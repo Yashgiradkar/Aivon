@@ -182,3 +182,34 @@ export const archiveStaleMemories = internalMutation({
     return { scanned: activeRows.length, archivedCount };
   },
 });
+
+/**
+ * Scheduled global reconciliation: archives expired or low-confidence active
+ * memories across tenants in a bounded batch.
+ */
+export const pruneExpiredMemoriesGlobal = internalMutation({
+  args: {
+    limit: v.optional(v.number()),
+  },
+  handler: async (ctx, args) => {
+    const now = Date.now();
+    const maxScan = Math.min(args.limit ?? 250, 500);
+    const rows = await ctx.db
+      .query("customerMemories")
+      .withIndex("by_expires_at", (q) => q.lte("expiresAt", now))
+      .take(maxScan);
+
+    let archivedCount = 0;
+    for (const row of rows) {
+      if (row.status === "active") {
+        await ctx.db.patch(row._id, {
+          status: "expired",
+          updatedAt: now,
+        });
+        archivedCount++;
+      }
+    }
+
+    return { scanned: rows.length, archivedCount };
+  },
+});

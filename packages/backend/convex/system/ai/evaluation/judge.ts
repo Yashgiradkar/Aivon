@@ -128,6 +128,7 @@ Evaluate this interaction thoroughly using the rubric and return the JSON object
       model: openai.chat(modelName),
       system: JUDGE_SYSTEM_PROMPT,
       prompt: promptContent,
+      temperature: 0,
     });
 
     const jsonMatch = result.text.match(/\{[\s\S]*\}/);

@@ -70,6 +70,7 @@ export const enhanceResponse = action({
     try {
       const response = await generateText({
         model: openai("gpt-4o-mini"),
+        temperature: 0.3,
         messages: [
           {
             role: "system",

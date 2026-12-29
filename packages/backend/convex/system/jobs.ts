@@ -55,6 +55,53 @@ export const enqueueJob = internalMutation({
       }
     }
 
+    // Event coalescing for document_ingestion: if another queued job for the same
+    // organization + documentKey is already waiting to run, update its payload and
+    // debounce window instead of scheduling duplicate back-to-back runs.
+    if (args.jobType === "document_ingestion") {
+      let incomingDocKey: string | undefined;
+      try {
+        const parsed = JSON.parse(args.payload) as { documentKey?: unknown };
+        if (typeof parsed.documentKey === "string" && parsed.documentKey.trim()) {
+          incomingDocKey = parsed.documentKey.trim();
+        }
+      } catch {
+        // Non-JSON payload skips key-based coalescing
+      }
+
+      if (incomingDocKey) {
+        const queuedJobs = await ctx.db
+          .query("backgroundJobs")
+          .withIndex("by_org_and_status", (q) =>
+            q.eq("organizationId", args.organizationId).eq("status", "queued")
+          )
+          .collect();
+
+        const coalescible = queuedJobs.find((job) => {
+          if (job.jobType !== "document_ingestion") return false;
+          try {
+            const p = JSON.parse(job.payload) as { documentKey?: unknown };
+            return p.documentKey === incomingDocKey;
+          } catch {
+            return false;
+          }
+        });
+
+        if (coalescible) {
+          const coalescedDelay = args.delayMs ?? 5000;
+          await ctx.db.patch(coalescible._id, {
+            idempotencyKey: idKey,
+            payload: args.payload,
+            scheduledFor: now + coalescedDelay,
+          });
+          await ctx.scheduler.runAfter(coalescedDelay, internal.system.jobs.executeJob, {
+            jobId: coalescible._id,
+          });
+          return coalescible._id;
+        }
+      }
+    }
+
     const jobId = await ctx.db.insert("backgroundJobs", {
       organizationId: args.organizationId,
       jobType: args.jobType,
@@ -248,6 +295,32 @@ export const executeJob = internalAction({
               conversationId: payload.conversationId ? (payload.conversationId as Id<"conversations">) : undefined,
             });
           }
+        }
+      } else if (job.jobType === "document_ingestion") {
+        let docPayload: {
+          documentKey?: string;
+          contentHash?: string;
+        } = {};
+        try {
+          docPayload = JSON.parse(job.payload) as {
+            documentKey?: string;
+            contentHash?: string;
+          };
+        } catch {
+          docPayload = {};
+        }
+
+        if (docPayload.documentKey) {
+          // Verify latest persisted manifest and invalidate stale cached answers
+          // tied to this document after coalesced edits settle.
+          await ctx.runQuery(internal.system.ragManifests.getManifest, {
+            organizationId: job.organizationId,
+            documentKey: docPayload.documentKey,
+          });
+          await ctx.runMutation(internal.system.cache.invalidateByDocument, {
+            organizationId: job.organizationId,
+            documentKey: docPayload.documentKey,
+          });
         }
       } else if (job.jobType === "cache_maintenance") {
         await ctx.runMutation(internal.system.cache.invalidateOrgCache, {

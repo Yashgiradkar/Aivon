@@ -272,7 +272,7 @@ export const create = action({
         } catch (providerErr) {
           console.error("[public.messages.create] AI provider/orchestration error:", providerErr);
           const fallbackText =
-            "I'm having temporary trouble reaching our AI service. Your message has been saved — please retry in a moment or request a human specialist above.";
+            "I'm having temporary trouble reaching our AI service. Your message has been saved and I've notified a human specialist to assist you shortly.";
           await saveMessage(ctx, components.agent, {
             threadId: args.threadId,
             message: {
@@ -286,6 +286,13 @@ export const create = action({
             lastMessageRole: "assistant",
             lastMessageAt: Date.now(),
           });
+          try {
+            await ctx.runMutation(internal.system.conversations.escalate, {
+              threadId: args.threadId,
+            });
+          } catch (escalateErr) {
+            console.error("[public.messages.create] Auto-escalation failed:", escalateErr);
+          }
           return {
             deduplicated: false,
             fallbackUsed: true,

@@ -527,5 +527,25 @@ export default defineSchema({
     .index("by_conversation_id", ["conversationId"])
     .index("by_trace_id", ["traceId"])
     .index("by_org_and_timestamp", ["organizationId", "timestamp"]),
+
+  documentManifests: defineTable({
+    organizationId: v.string(),
+    documentKey: v.string(),
+    version: v.number(),
+    documentHash: v.string(),
+    totalPages: v.number(),
+    totalChunks: v.number(),
+    pages: v.array(
+      v.object({
+        pageNumber: v.number(),
+        pageHash: v.string(),
+        chunkHashes: v.array(v.string()),
+      }),
+    ),
+    status: v.union(v.literal("active"), v.literal("superseded")),
+    updatedAt: v.number(),
+  })
+    .index("by_organization_id", ["organizationId"])
+    .index("by_org_and_doc", ["organizationId", "documentKey"]),
 });
 

@@ -9,6 +9,7 @@
  */
 
 import type * as constants from "../constants.js";
+import type * as crons from "../crons.js";
 import type * as http from "../http.js";
 import type * as lib_extractTextContent from "../lib/extractTextContent.js";
 import type * as lib_playgroundLoader from "../lib/playgroundLoader.js";
@@ -118,6 +119,7 @@ import type * as system_memory from "../system/memory.js";
 import type * as system_orchestrations from "../system/orchestrations.js";
 import type * as system_plugins from "../system/plugins.js";
 import type * as system_queue from "../system/queue.js";
+import type * as system_ragManifests from "../system/ragManifests.js";
 import type * as system_rateLimits from "../system/rateLimits.js";
 import type * as system_secrets from "../system/secrets.js";
 import type * as system_subscriptions from "../system/subscriptions.js";
@@ -133,6 +135,7 @@ import type {
 
 declare const fullApi: ApiFromModules<{
   constants: typeof constants;
+  crons: typeof crons;
   http: typeof http;
   "lib/extractTextContent": typeof lib_extractTextContent;
   "lib/playgroundLoader": typeof lib_playgroundLoader;
@@ -242,6 +245,7 @@ declare const fullApi: ApiFromModules<{
   "system/orchestrations": typeof system_orchestrations;
   "system/plugins": typeof system_plugins;
   "system/queue": typeof system_queue;
+  "system/ragManifests": typeof system_ragManifests;
   "system/rateLimits": typeof system_rateLimits;
   "system/secrets": typeof system_secrets;
   "system/subscriptions": typeof system_subscriptions;

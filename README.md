@@ -9,7 +9,7 @@
 - [Project Overview & Core Value](#project-overview--core-value)
 - [System Architecture](#system-architecture)
 - [True Directory Map](#true-directory-map)
-- [Database Schema (20 Tables)](#database-schema-20-tables)
+- [Database Schema (21 Tables)](#database-schema-21-tables)
 - [Core Subsystems & Innovations](#core-subsystems--innovations)
   - [1. Real-Time Human Support Queue & Operator Handoff](#1-real-time-human-support-queue--operator-handoff)
   - [2. Multilingual WebRTC Voice Pipeline & Interruption Guards](#2-multilingual-webrtc-voice-pipeline--interruption-guards)
@@ -27,7 +27,7 @@
   - [3. Initialize Convex Cloud Backend](#3-initialize-convex-cloud-backend)
   - [4. Run Development Servers](#4-run-development-servers)
   - [5. Embedding the Widget on Third-Party Websites](#5-embedding-the-widget-on-third-party-websites)
-- [Testing & Quality Assurance (23 Test Suites)](#testing--quality-assurance-23-test-suites)
+- [Testing & Quality Assurance (26 Test Suites)](#testing--quality-assurance-26-test-suites)
 - [Primary Execution Workflows](#primary-execution-workflows)
 - [API Reference Summary](#api-reference-summary)
 - [Documentation Index](#documentation-index)
@@ -41,7 +41,7 @@ Aivon provides organizations with an autonomous, resilient customer support plat
 ### Core Value Drivers
 
 1. **Zero-DevOps Real-Time Reactivity:** Powered by Convex, every message, queue status change, and operator availability update synchronizes automatically over persistent WebSockets without Redis Pub/Sub clusters or bespoke socket listeners.
-2. **Deterministic Multi-Tenancy:** Ironclad tenant isolation across all 20 database tables, AWS Secrets Manager BYOK credential paths (`tenant/{orgId}/{service}`), and isolated RAG vector namespaces (`namespace: orgId`).
+2. **Deterministic Multi-Tenancy:** Ironclad tenant isolation across all 21 database tables, AWS Secrets Manager BYOK credential paths (`tenant/{orgId}/{service}`), and isolated RAG vector namespaces (`namespace: orgId`).
 3. **Multimodal Fluidity (Chat ↔ Voice ↔ Human Queue):** Support inquiries seamlessly transition between automated AI responses, sub-second WebRTC voice conversations, and human operator escalation with background LLM briefing generation.
 4. **Forensic Auditability & Data Lineage:** Full-lifecycle tracing captures user queries, retrieved document IDs, exact page/chunk references, retrieval confidence scores, model metadata, and latency across text and voice channels with sub-0.02ms overhead.
 5. **Significant Unit Economic Optimization:** Incremental document hashing cuts re-embedding costs by >90%; deterministic intent fast-paths resolve 15% of queries in <5ms at $0 LLM cost; semantic caching eliminates redundant LLM calls by 35%.
@@ -73,8 +73,8 @@ Aivon provides organizations with an autonomous, resilient customer support plat
 │  └─────────────┬─────────────┘  └─────────────┬─────────────┘  └────────────────┬─────────────────┘  │
 │                │                              │                                 │                    │
 │  ┌─────────────▼──────────────────────────────▼─────────────────────────────────▼──────────────────┐  │
-│  │                         20 Database Tables (ACID Optimistic Concurrency)                        │  │
-│  │ (conversations, supportQueue, contactSessions, ragLineageRecords, tenantRateLimits, ...)        │  │
+│  │                         21 Database Tables (ACID Optimistic Concurrency)                        │  │
+│  │ (conversations, supportQueue, contactSessions, documentManifests, ragLineageRecords, ...)       │  │
 │  └────────────────────────────────────────────┬────────────────────────────────────────────────────┘  │
 │                                               │                                                      │
 │                ┌──────────────────────────────┼──────────────────────────────┐                       │
@@ -109,7 +109,8 @@ Aivon/
 │   │   │   │   ├── plugins/vapi/      # Voice assistant & phone configuration
 │   │   │   │   └── billing/           # Subscription tier management
 │   │   │   └── (travel)/travel/       # Standalone Voice-First Travel Agent interface
-│   │   ├── modules/                   # UI feature modules (dashboard, files, evaluations, etc.)
+│   │   ├── modules/                   # UI feature modules (auth, billing, customization, dashboard,
+│   │   │                              #   evaluations, files, integrations, plugins, queue, voice-settings)
 │   │   └── middleware.ts              # Clerk auth enforcement & public route handling
 │   │
 │   ├── widget/                        # End-User Chat & Voice Widget (Next.js 15 Turbopack)
@@ -133,10 +134,11 @@ Aivon/
 │   │       ├── schema.ts              # Definitive database schema (20 relational tables)
 │   │       ├── auth.config.ts         # Clerk JWT authentication configuration
 │   │       ├── convex.config.ts       # Registers @convex-dev/agent and @convex-dev/rag
-│   │       ├── http.ts                # HTTP action handlers (Clerk Svix webhook router)
+│   │       ├── http.ts                # HTTP action handlers (Clerk Svix + Vapi webhooks)
+│   │       ├── crons.ts               # Scheduled maintenance (cache, RAG manifests, memory)
 │   │       ├── constants.ts           # 24h session TTL constants (SESSION_DURATION_MS)
-│   │       ├── public/                # Public endpoints (contactSessions, messages, queue, etc.)
-│   │       ├── private/               # Clerk-authenticated endpoints (files, secrets, queue, etc.)
+│   │       ├── public/                # Public endpoints (contactSessions, messages, queue, audit, travel, voiceSettings, ...)
+│   │       ├── private/               # Clerk-authenticated endpoints (files, secrets, queue, audit, evaluations, jobs, voiceSettings, ...)
 │   │       ├── system/                # Internal-only functions and AI execution engines
 │   │       │   ├── queue.ts           # Atomic FIFO + Priority queue matching & AI summary
 │   │       │   └── ai/
@@ -151,15 +153,19 @@ Aivon/
 │   │       │       ├── rateLimit/     # rateLimiter.ts (Tiered token accounting & quotas)
 │   │       │       └── evaluation/    # judge.ts (LLM-as-a-Judge v2026.1 rubric actions)
 │   │       └── lib/
+│   │           ├── sessionToken.ts    # HMAC-SHA256 signed contact session tokens (ast_v1.*)
+│   │           ├── requestSecurity.ts # Constant-time comparisons, input bounds, rate-limit configs
 │   │           ├── uploadSecurity.ts  # Magic byte checks (%PDF, PNG, JPEG), zip bomb protection
 │   │           ├── extractTextContent.ts # Multi-format parsers (PDF, image, CSV, JSON, MD)
 │   │           └── secrets.ts         # AWS Secrets Manager CRUD client
 │   │
+│   ├── mcp-server/                    # Standalone stdio JSON-RPC 2.0 MCP server (searchKnowledgeBase)
+│   ├── landingWebPage/                # Marketing / landing page Vite application
 │   ├── ui/                            # Shared UI Component Library (@workspace/ui, Tailwind v4)
 │   ├── eslint-config/                 # Shared ESLint v9 configuration
 │   └── typescript-config/             # Shared TypeScript configuration bases
 │
-├── eval/                              # Automated Test Suites (23 Suites / 100% Pass)
+├── eval/                              # Automated Test Suites (26 Suites + RAGAS/DeepEval adapters)
 │   └── tests/                         # Security, OWASP, RAG, Voice, Queue, Orchestration tests
 │
 ├── docs/                              # Detailed Technical Documentation
@@ -180,7 +186,7 @@ Aivon/
 
 ---
 
-## Database Schema (20 Tables)
+## Database Schema (21 Tables)
 
 All persistent data structures are strictly defined in `packages/backend/convex/schema.ts`:
 
@@ -206,6 +212,7 @@ All persistent data structures are strictly defined in `packages/backend/convex/
 | `travelBookings`           | Confirmed travel reservations, PNR references, and passenger data                 | `by_organization_id`, `by_booking_reference`               |
 | `aiAuditEvents`            | Centralized audit trail across Chat, Voice, and Operator actions                  | `by_organization_id`, `by_trace_id`, `by_channel`          |
 | `ragLineageRecords`        | Forensic data lineage linking generated answers to retrieved chunks               | `by_organization_id`, `by_trace_id`, `by_conversation_id`  |
+| `documentManifests`        | Page-level SHA-256 content hashes for incremental RAG updates & reconciliation    | `by_organization_id`, `by_entry_id`                        |
 
 ---
 
@@ -253,7 +260,8 @@ All persistent data structures are strictly defined in `packages/backend/convex/
 - **Heuristic Moderation Pipeline (`moderationPipeline.ts`):** Screens user prompts and retrieved RAG chunks against 21 prompt injection heuristics (jailbreaks, instruction overrides, system prompt exfiltration).
 - **Upload Security (`uploadSecurity.ts`):** Validates magic byte signatures (`%PDF`, PNG, JPEG), enforces strict size quotas (max 50MB, max 200 pages), sanitizes filenames against directory traversal, and blocks decompression bombs.
 - **AWS Secrets Manager BYOK:** All third-party credentials (OpenAI, Vapi) are isolated under `tenant/{organizationId}/{service}` and read only by internal server actions. Zero raw keys reside in the database.
-- **Strict Content Security Policy (CSP):** Production script execution strictly prohibits `unsafe-eval` and enforces HSTS preloading.
+- **Strict Content Security Policy (CSP):** Production script execution prohibits `'unsafe-eval'` and enforces HSTS preloading. `apps/web` sets `frame-ancestors 'none'` (`X-Frame-Options: DENY`), while `apps/widget` restricts iframe embedding to HTTPS parents (`frame-ancestors https:`).
+- **HMAC-SHA256 Signed Contact Sessions (`lib/sessionToken.ts`):** Ephemeral 24h widget sessions support cryptographically signed `ast_v1` tokens verified with constant-time comparison (`timingSafeEqualString`).
 
 ### 8. Tiered Rate Limiting & Token Accounting
 
@@ -426,9 +434,9 @@ EchoWidget.destroy();
 
 ---
 
-## Testing & Quality Assurance (23 Test Suites)
+## Testing & Quality Assurance (26 Test Suites)
 
-Aivon maintains a comprehensive testing pipeline with **23 test suites (100% passing)** executed using `tsx`:
+Aivon maintains a comprehensive testing pipeline with **26 test suites** executed using `tsx` (plus offline RAGAS/DeepEval adapters in `eval/adapters/` and `eval/runEval.ts`):
 
 ```bash
 # Run all 23 automated test suites
@@ -483,13 +491,14 @@ pnpm typecheck
 
 ## Primary Execution Workflows
 
-### 1. End-User Message to AI Response
+### 1. End-User Message to AI Response & Async Evaluation
 
-1. **Visitor Submission:** The widget calls `public/messages.ts:create` with `{ conversationId, contactSessionId, content }`.
-2. **Synchronous Validation (<45ms):** The mutation verifies the session expiration, validates rate limits via `RateLimiterLogic.checkAndAdmit`, sanitizes input against 21 prompt injection heuristics, inserts the message, and schedules the asynchronous agent action via `ctx.scheduler.runAfter(0, ...)`.
-3. **Asynchronous Generation:** `supportAgent.ts` retrieves the sliding conversation context, checks `semanticAnswerCache` for instant FAQ hits, and classifies intent via `ConversationRouter`.
-4. **Hybrid Retrieval:** If knowledge search is required, `searchTool` invokes sparse BM25 and dense vector search, fuses candidates via Reciprocal Rank Fusion ($k=60$), records lineage in `ragLineageRecords`, and synthesizes a grounded answer.
-5. **Reactive Push:** Convex's reactive engine automatically pushes the assistant's message down to both the widget and operator dashboard WebSockets.
+1. **Visitor Submission:** The widget calls `public/messages.ts:create` with `{ prompt, threadId, contactSessionId, sessionToken?, idempotencyKey? }`.
+2. **Validation & Security Guards:** Verifies optional HMAC-SHA256 `sessionToken`, session expiration, conversation ownership, resolved-state lock, idempotency key (`orchestrationExecutions`), subscription/free-tier message limits, sliding-window rate limits (`keyedRateLimits`), and screens input via `ModerationPipeline` (21+ prompt injection heuristics).
+3. **Multi-Agent Orchestration (`orchestrateConversationTurn`):** Checks `semanticAnswerCache` for instant FAQ hits, classifies intent via `ConversationRouter`, and dispatches through `CapabilityRegistry` (`supportAgent` with `search`, `escalateConversation`, `resolveConversation`).
+4. **Hybrid Retrieval:** `search` combines sparse BM25 and dense vector search (`text-embedding-3-small`), fuses candidates via Reciprocal Rank Fusion ($k=60$), and records forensic lineage in `ragLineageRecords`.
+5. **Async LLM-as-a-Judge Evaluation:** `orchestration/registry.ts` schedules `internal.system.ai.evaluation.actions.evaluateInteraction` (`ctx.scheduler.runAfter(0, ...)`), scoring faithfulness, answer/context relevance, completeness, citation validity, and policy compliance (`rubric 2026.1`) with zero impact on user response latency. Low scores auto-flag `needsHumanReview: true` for operator review.
+6. **Reactive Push:** Convex's reactive engine automatically pushes assistant messages, queue changes, and evaluation records down to both widget and operator dashboard WebSockets.
 
 ### 2. Human Support Queue Escalation & Assignment
 
@@ -509,27 +518,41 @@ pnpm typecheck
 
 ---
 
+### 4. Scheduled Maintenance Crons (`packages/backend/convex/crons.ts`)
+
+- **Hourly:** `internal.system.cache.pruneExpiredCache` prunes expired L2 semantic cache rows (batch limit 250).
+- **Daily:** `internal.system.ragManifests.reconcileStaleManifests` removes superseded RAG manifests older than 30 days.
+- **Daily:** `internal.system.memory.pruneExpiredMemoriesGlobal` archives expired `customerMemories`.
+
+---
+
 ## API Reference Summary
 
 The Convex backend exposes real-time queries, mutations, and actions partitioned by security privilege:
 
-- **`public/*` (Widget-Facing, Ephemeral Session Auth):**
-  - `contactSessions.create` / `validateSession`
-  - `conversations.create` / `get` / `list`
-  - `messages.create` / `list`
+- **`public/*` (Widget-Facing, Ephemeral 24h Session + Optional HMAC-SHA256 Token Auth):**
+  - `contactSessions.create` / `validate`
+  - `conversations.create` / `getOne` / `getMany`
+  - `messages.create` / `getMany`
   - `queue.join` / `getStatus` / `leave` / `scheduleCallback`
-  - `widgetSettings.getByOrganization`
-  - `secrets.getVapiPublicKey`
-- **`private/*` (Dashboard-Facing, Clerk JWT Auth):**
-  - `conversations.list` / `get` / `updateStatus`
+  - `widgetSettings.getByOrganizationId`
+  - `voiceSettings.getVoiceConfig`
+  - `secrets.getVapiSecrets`
+  - `audit.*` / `travel.*` / `organizations.*`
+- **`private/*` (Dashboard-Facing, Clerk JWT + `orgId` Auth):**
+  - `conversations.getMany` / `getOne` / `updateStatus`
   - `messages.create` / `enhanceResponse` (Operator AI Polish)
-  - `queue.listWaiting` / `setAgentAvailability` / `completeCall`
+  - `queue.*` (waiting queue list, operator presence, call completion)
   - `files.addFile` / `list` / `deleteFile`
-  - `evaluations.list` / `getSummary` / `addHumanReview`
+  - `evaluations.list` / `getSummaryMetrics` / `submitHumanReview`
+  - `audit.*` (tenant-scoped AI audit trails & RAG lineage)
+  - `jobs.*` (background job tracking)
+  - `voiceSettings.*` (ElevenLabs profile management)
   - `secrets.upsert` (triggers async AWS Secrets Manager write)
-  - `vapi.listAssistants` / `listPhoneNumbers`
+  - `vapi.getAssistants` / `getPhoneNumbers`
 - **`http.ts` (External Webhooks):**
-  - `POST /clerk-webhook` — Svix-verified webhook updating organization memberships and subscription tiers.
+  - `POST /clerk-webhook` — Svix-verified webhook updating org membership caps and subscription tiers.
+  - `POST /vapi-webhook` — Timing-safe `x-vapi-secret`-verified webhook handling voice `tool-calls`, live `status-update` mirroring into `supportCalls`, and `end-of-call-report` transcript persistence.
 
 ---
 

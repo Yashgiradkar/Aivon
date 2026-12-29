@@ -92,6 +92,10 @@ export const deleteFile = mutation({
         orgId,
         DocumentManifestStore.getActiveChunkHashes(orgId),
       );
+      await ctx.scheduler.runAfter(0, internal.system.ragManifests.deleteManifest, {
+        organizationId: orgId,
+        documentKey: entry.key,
+      });
     }
 
     // Targeted cache invalidation: evict only entries referencing this document
@@ -222,6 +226,24 @@ export const addFile = action({
           mimeType,
         });
 
+        // Hydrate persisted manifest across Convex cold starts before diffing
+        const persistedManifest = await ctx.runQuery(
+          internal.system.ragManifests.getManifest,
+          { organizationId: orgId, documentKey: filename },
+        );
+        if (persistedManifest && !DocumentManifestStore.get(orgId, filename)) {
+          DocumentManifestStore.save({
+            organizationId: persistedManifest.organizationId,
+            documentKey: persistedManifest.documentKey,
+            version: persistedManifest.version,
+            documentHash: persistedManifest.documentHash,
+            totalPages: persistedManifest.totalPages,
+            totalChunks: persistedManifest.totalChunks,
+            updatedAt: persistedManifest.updatedAt,
+            pages: persistedManifest.pages,
+          });
+        }
+
         // Incremental processing: Page-aware diffing, structure-aware chunking,
         // and selective embedding generation. Unchanged chunks have pre-computed
         // embeddings attached so @convex-dev/rag skips embedMany completely.
@@ -268,6 +290,32 @@ export const addFile = action({
         entryId = result.entryId;
         created = result.created;
         replacedEntry = result.replacedEntry;
+
+        // Atomic version switch: persist manifest ONLY after vector upsert succeeds
+        const latestManifest = DocumentManifestStore.get(orgId, filename);
+        if (latestManifest) {
+          await ctx.runMutation(internal.system.ragManifests.saveManifest, {
+            organizationId: orgId,
+            documentKey: filename,
+            documentHash: latestManifest.documentHash,
+            totalPages: latestManifest.totalPages,
+            totalChunks: latestManifest.totalChunks,
+            pages: latestManifest.pages,
+          });
+
+          // Event coalescing (5s debounce): collapse rapid back-to-back updates
+          // into a single post-ingest manifest/cache reconciliation job.
+          await ctx.runMutation(internal.system.jobs.enqueueJob, {
+            organizationId: orgId,
+            jobType: "document_ingestion",
+            idempotencyKey: `ingest:${orgId}:${filename}:${latestManifest.documentHash}`,
+            payload: JSON.stringify({
+              documentKey: filename,
+              contentHash: latestManifest.documentHash,
+            }),
+            delayMs: 5000,
+          });
+        }
       } catch (err) {
         // If extraction or indexing fails, clean up the orphaned storage object
         // so it doesn't leak in Convex file storage.

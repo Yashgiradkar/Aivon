@@ -181,11 +181,13 @@ export const SupportAgentCapability: CapabilityDefinition = {
             {
               promptMessageId: context.promptMessageId,
               system: systemPrompt,
+              temperature: 0.2,
               maxSteps: 5,
               tools,
             },
             {
               storageOptions: { saveMessages: "none" },
+              contextOptions: { recentMessages: 20, excludeToolMessages: true },
             }
           )
         : await supportAgent.generateText(
@@ -194,8 +196,12 @@ export const SupportAgentCapability: CapabilityDefinition = {
             {
               prompt: cleanPrompt,
               system: systemPrompt,
+              temperature: 0.2,
               maxSteps: 5,
               tools,
+            },
+            {
+              contextOptions: { recentMessages: 20, excludeToolMessages: true },
             }
           );
 

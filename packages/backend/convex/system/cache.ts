@@ -170,3 +170,28 @@ export const invalidateOrgCache = internalMutation({
     return { deletedCount: records.length };
   },
 });
+
+/**
+ * Periodic cache maintenance: deletes expired semanticAnswerCache rows in
+ * bounded batches so storage and index size stay lean.
+ */
+export const pruneExpiredCache = internalMutation({
+  args: {
+    limit: v.optional(v.number()),
+  },
+  handler: async (ctx, args) => {
+    const now = Date.now();
+    const maxScan = Math.min(args.limit ?? 250, 500);
+    const rows = await ctx.db.query("semanticAnswerCache").take(maxScan);
+
+    let deletedCount = 0;
+    for (const row of rows) {
+      if (row.expiresAt <= now) {
+        await ctx.db.delete(row._id);
+        deletedCount++;
+      }
+    }
+
+    return { scanned: rows.length, deletedCount };
+  },
+});
