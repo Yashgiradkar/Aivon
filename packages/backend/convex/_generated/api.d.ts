@@ -52,6 +52,7 @@ import type * as system_ai_context_contextManager from "../system/ai/context/con
 import type * as system_ai_context_index from "../system/ai/context/index.js";
 import type * as system_ai_context_tokenEstimator from "../system/ai/context/tokenEstimator.js";
 import type * as system_ai_evaluation_actions from "../system/ai/evaluation/actions.js";
+import type * as system_ai_evaluation_faithfulness from "../system/ai/evaluation/faithfulness.js";
 import type * as system_ai_evaluation_index from "../system/ai/evaluation/index.js";
 import type * as system_ai_evaluation_judge from "../system/ai/evaluation/judge.js";
 import type * as system_ai_memory_memoryManager from "../system/ai/memory/memoryManager.js";
@@ -116,6 +117,7 @@ import type * as system_demo from "../system/demo.js";
 import type * as system_jobs from "../system/jobs.js";
 import type * as system_jobs_jobRunner from "../system/jobs/jobRunner.js";
 import type * as system_memory from "../system/memory.js";
+import type * as system_messages from "../system/messages.js";
 import type * as system_orchestrations from "../system/orchestrations.js";
 import type * as system_plugins from "../system/plugins.js";
 import type * as system_queue from "../system/queue.js";
@@ -178,6 +180,7 @@ declare const fullApi: ApiFromModules<{
   "system/ai/context/index": typeof system_ai_context_index;
   "system/ai/context/tokenEstimator": typeof system_ai_context_tokenEstimator;
   "system/ai/evaluation/actions": typeof system_ai_evaluation_actions;
+  "system/ai/evaluation/faithfulness": typeof system_ai_evaluation_faithfulness;
   "system/ai/evaluation/index": typeof system_ai_evaluation_index;
   "system/ai/evaluation/judge": typeof system_ai_evaluation_judge;
   "system/ai/memory/memoryManager": typeof system_ai_memory_memoryManager;
@@ -242,6 +245,7 @@ declare const fullApi: ApiFromModules<{
   "system/jobs": typeof system_jobs;
   "system/jobs/jobRunner": typeof system_jobs_jobRunner;
   "system/memory": typeof system_memory;
+  "system/messages": typeof system_messages;
   "system/orchestrations": typeof system_orchestrations;
   "system/plugins": typeof system_plugins;
   "system/queue": typeof system_queue;

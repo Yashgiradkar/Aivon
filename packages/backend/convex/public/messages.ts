@@ -5,7 +5,6 @@ import { supportAgent } from "../system/ai/agents/supportAgent";
 import { paginationOptsValidator } from "convex/server";
 import { saveMessage } from "@convex-dev/agent";
 import { ModerationPipeline } from "../system/ai/security";
-import { orchestrateConversationTurn } from "../system/ai/orchestration";
 import { verifySignedSessionToken } from "../lib/sessionToken";
 import {
   isConfiguredDemoOrganization,
@@ -226,7 +225,6 @@ export const create = action({
       });
     }
 
-    let totalTokensUsed = 0;
     try {
       // Refresh contact session asynchronously so message creation TTFB is immediate
       await ctx.scheduler.runAfter(0, internal.system.contactSessions.refresh, {
@@ -255,92 +253,44 @@ export const create = action({
       });
 
       if (shouldTriggerAgent) {
-        let orchestration;
-        try {
-          orchestration = await orchestrateConversationTurn(ctx, {
-            organizationId: conversation.organizationId,
-            conversationId: conversation._id,
-            threadId: args.threadId,
-            contactSessionId: args.contactSessionId,
-            prompt: cleanPrompt,
-            promptMessageId: savedUserMessage.messageId,
-            channel: "chat",
-            ...(cleanIdempotencyKey
-              ? { idempotencyKey: cleanIdempotencyKey }
-              : {}),
-          });
-        } catch (providerErr) {
-          console.error("[public.messages.create] AI provider/orchestration error:", providerErr);
-          const fallbackText =
-            "I'm having temporary trouble reaching our AI service. Your message has been saved and I've notified a human specialist to assist you shortly.";
-          await saveMessage(ctx, components.agent, {
-            threadId: args.threadId,
-            message: {
-              role: "assistant",
-              content: fallbackText,
-            },
-          });
-          await ctx.runMutation(internal.system.conversations.updateLastMessage, {
-            conversationId: conversation._id,
-            lastMessageText: fallbackText,
-            lastMessageRole: "assistant",
-            lastMessageAt: Date.now(),
-          });
-          try {
-            await ctx.runMutation(internal.system.conversations.escalate, {
-              threadId: args.threadId,
-            });
-          } catch (escalateErr) {
-            console.error("[public.messages.create] Auto-escalation failed:", escalateErr);
-          }
-          return {
-            deduplicated: false,
-            fallbackUsed: true,
-          };
-        }
-
-        const lastText = orchestration.responseMessage;
-        totalTokensUsed = orchestration.totalTokensUsed;
-
-        if (!orchestration.assistantSavedInThread && lastText) {
-          await saveMessage(ctx, components.agent, {
-            threadId: args.threadId,
-            message: {
-              role: "assistant",
-              content: lastText,
-            },
-          });
-        }
-
-        // Update last message with the assistant's response for real-time reactive subscription updates
-        await ctx.runMutation(internal.system.conversations.updateLastMessage, {
+        await ctx.scheduler.runAfter(0, internal.system.messages.processAgentTurn, {
+          organizationId: conversation.organizationId,
           conversationId: conversation._id,
-          lastMessageText: lastText,
-          lastMessageRole: "assistant",
-          lastMessageAt: Date.now(),
+          threadId: args.threadId,
+          contactSessionId: args.contactSessionId,
+          customerIdentifier,
+          prompt: cleanPrompt,
+          promptMessageId: savedUserMessage.messageId,
+          ...(cleanIdempotencyKey
+            ? { idempotencyKey: cleanIdempotencyKey }
+            : {}),
+          estimatedTokensReserved: 600,
         });
 
-        // Asynchronously enqueue durable memory extraction job for non-blocked turns
-        if (!orchestration.executionId.startsWith("blocked_")) {
-          await ctx.runMutation(internal.system.jobs.enqueueJob, {
-            organizationId: conversation.organizationId,
-            jobType: "memory_extraction",
-            payload: JSON.stringify({
-              organizationId: conversation.organizationId,
-              customerIdentifier,
-              conversationId: conversation._id,
-              text: `Customer: ${cleanPrompt}\nAssistant: ${lastText}`,
-            }),
-          });
-        }
+        // Token reservation is reconciled inside `system.messages.processAgentTurn`.
+        return {
+          deduplicated: false,
+          status: "queued",
+        };
       }
-    } finally {
-      // Always reconcile token reservation and decrement active concurrency counter
+
+      // No AI turn scheduled: release reservation immediately
       await ctx.runMutation(internal.system.rateLimits.reconcileTokens, {
         organizationId: conversation.organizationId,
         estimatedTokensReserved: 600,
-        actualTokensUsed: totalTokensUsed,
+        actualTokensUsed: 0,
       });
+      return {
+        deduplicated: false,
+        status: "saved",
+      };
+    } catch (err) {
+      await ctx.runMutation(internal.system.rateLimits.reconcileTokens, {
+        organizationId: conversation.organizationId,
+        estimatedTokensReserved: 600,
+        actualTokensUsed: 0,
+      });
+      throw err;
     }
   },
 });

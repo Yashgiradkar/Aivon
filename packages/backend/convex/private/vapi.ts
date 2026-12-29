@@ -478,3 +478,119 @@ export const controlLiveCall = action({
     return { ok: true, command: args.command };
   },
 });
+
+/**
+ * Returns the authenticated operator's live audio listen URL (wss://) for an active Vapi call.
+ * Fetched on-demand inside an authenticated action so raw monitor URLs are never broadcast
+ * in broad conversation list queries.
+ */
+export const getLiveCallListenUrl = action({
+  args: {
+    callId: v.id("supportCalls"),
+  },
+  handler: async (
+    ctx,
+    args,
+  ): Promise<{ ok: true; listenUrl: string }> => {
+    const identity = await ctx.auth.getUserIdentity();
+    if (identity === null) {
+      throw new ConvexError({
+        code: "UNAUTHORIZED",
+        message: "Identity not found",
+      });
+    }
+
+    const orgId = identity.orgId as string;
+    if (!orgId) {
+      throw new ConvexError({
+        code: "UNAUTHORIZED",
+        message: "Organization not found",
+      });
+    }
+
+    const callRecord: {
+      organizationId: string;
+      status: string;
+      listenUrl?: string;
+      vapiCallId?: string;
+    } | null = await ctx.runQuery(
+      internal.system.vapiWebhook.getCallForControl,
+      { callId: args.callId },
+    );
+
+    if (!callRecord || callRecord.organizationId !== orgId) {
+      throw new ConvexError({
+        code: "NOT_FOUND",
+        message: "Call record not found",
+      });
+    }
+
+    if (
+      callRecord.status !== "initiating" &&
+      callRecord.status !== "ringing" &&
+      callRecord.status !== "in_progress"
+    ) {
+      throw new ConvexError({
+        code: "BAD_REQUEST",
+        message: "This call is no longer active",
+      });
+    }
+
+    let listenUrl = callRecord.listenUrl;
+
+    if (!listenUrl && callRecord.vapiCallId) {
+      const plugin = await ctx.runQuery(
+        internal.system.plugins.getByOrganizationIdAndService,
+        { organizationId: orgId, service: "vapi" },
+      );
+      if (plugin) {
+        const secretValue = await getSecretValue(plugin.secretName);
+        const secretData = parseSecretString<{
+          privateApiKey: string;
+          publicApiKey: string;
+        }>(secretValue);
+        if (secretData?.privateApiKey) {
+          const vapiClient = new VapiClient({
+            token: secretData.privateApiKey.trim(),
+          });
+          const vapiCall = (await vapiClient.calls.get(
+            callRecord.vapiCallId,
+          )) as {
+            status?: string;
+            monitor?: { controlUrl?: string; listenUrl?: string };
+          };
+          if (vapiCall.status === "ended") {
+            throw new ConvexError({
+              code: "BAD_REQUEST",
+              message: "This voice call has already ended",
+            });
+          }
+          listenUrl = vapiCall.monitor?.listenUrl;
+          const controlUrl = vapiCall.monitor?.controlUrl;
+          if (listenUrl || controlUrl) {
+            await ctx.runMutation(
+              internal.system.vapiWebhook.patchCallControlState,
+              {
+                callId: args.callId,
+                ...(controlUrl ? { controlUrl } : {}),
+                ...(listenUrl ? { listenUrl } : {}),
+              },
+            );
+          }
+        }
+      }
+    }
+
+    if (!listenUrl) {
+      throw new ConvexError({
+        code: "NOT_FOUND",
+        message: "Live audio listen stream is not available for this call",
+      });
+    }
+
+    return {
+      ok: true as const,
+      listenUrl,
+    };
+  },
+});

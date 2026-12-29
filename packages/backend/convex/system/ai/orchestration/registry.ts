@@ -205,14 +205,31 @@ export const SupportAgentCapability: CapabilityDefinition = {
             }
           );
 
+      const finalOutput =
+        response.text && response.text.trim().length > 0
+          ? response.text
+          : "";
+
+      // Safety guard: if the agent invoked resolveConversationTool during this turn
+      // but returned an empty closing message, provide a deterministic closing message
+      // so the customer is never left in a locked thread with no reply.
+      const toolCalls = (response as { toolCalls?: Array<{ toolName?: string }> }).toolCalls ?? [];
+      const calledResolve = toolCalls.some(
+        (tc) => tc?.toolName === "resolveConversationTool"
+      );
+      const safeOutput =
+        calledResolve && !finalOutput
+          ? "Your conversation has been marked as resolved. Thank you for reaching out!"
+          : finalOutput;
+
       return {
         status: "success",
-        output: response.text || "",
+        output: safeOutput,
         latencyMs: Date.now() - startTime,
         metadata: {
           assistantSavedInThread:
-            !context.promptMessageId &&
-            Boolean(response.text && response.text.trim().length > 0),
+            !context.promptMessageId && Boolean(safeOutput.trim().length > 0),
+          calledResolve,
         },
       };
     } catch (err: any) {

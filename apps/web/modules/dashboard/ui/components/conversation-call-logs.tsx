@@ -53,10 +53,12 @@ function parseSummaryLines(summary: string): Array<{ speaker: "AI" | "Customer" 
 export const ConversationCallLogs = ({ conversationId }: ConversationCallLogsProps) => {
   const callLogs = useQuery(api.private.queue.getCallLogs, { conversationId });
   const controlLiveCall = useAction(api.private.vapi.controlLiveCall);
+  const getLiveCallListenUrl = useAction(api.private.vapi.getLiveCallListenUrl);
 
   const [pendingCallId, setPendingCallId] = useState<string | null>(null);
   const [sayTextByCall, setSayTextByCall] = useState<Record<string, string>>({});
   const [transferByCall, setTransferByCall] = useState<Record<string, string>>({});
+  const [listenUrlByCall, setListenUrlByCall] = useState<Record<string, string>>({});
 
   if (!callLogs || callLogs.length === 0) {
     return null;
@@ -310,6 +312,37 @@ export const ConversationCallLogs = ({ conversationId }: ConversationCallLogsPro
                         Mute AI (Take Control)
                       </>
                     )}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="h-8 gap-1.5 text-xs"
+                    disabled={isBusy}
+                    onClick={async () => {
+                      setPendingCallId(call._id);
+                      try {
+                        const res = await getLiveCallListenUrl({ callId: call._id });
+                        if (res.listenUrl) {
+                          setListenUrlByCall((prev) => ({
+                            ...prev,
+                            [call._id]: res.listenUrl,
+                          }));
+                          await navigator.clipboard?.writeText(res.listenUrl).catch(() => {});
+                          toast.success("Live listen URL ready (copied to clipboard)");
+                        }
+                      } catch (err) {
+                        const msg =
+                          (err as { data?: { message?: string }; message?: string })?.data?.message ||
+                          (err instanceof Error ? err.message : "Unable to fetch live listen stream");
+                        toast.error(msg);
+                      } finally {
+                        setPendingCallId(null);
+                      }
+                    }}
+                  >
+                    <RadioIcon className="size-3.5" />
+                    {listenUrlByCall[call._id] ? "Refresh Listen URL" : "Listen Live"}
                   </Button>
                   <Button
                     type="button"
